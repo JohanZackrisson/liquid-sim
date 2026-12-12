@@ -43,12 +43,16 @@ void main(){
   o = vec4(lo, hi, 0, 1);
 }`;
 
-/** Light arriving at each texel from the lamp, traced back through the liquids (tank frame). */
+/**
+ * Light arriving at each texel from the lamp, traced back through the liquids (tank frame). Rows
+ * from lres.y up hold the floor under the tank instead (see ../acrylic.ts).
+ */
 const acLight = HEAD + `
-uniform sampler2D tFs, tCols; uniform ivec2 N; uniform float h, L, Hs, th, time;
+uniform sampler2D tFs, tCols; uniform ivec2 N; uniform float h, L, Hs, th, time, W;
 uniform vec2 lres; uniform float lampSigma, spread, boost, ripple, fill; uniform int rays;
+uniform int floorRows, floorRays; uniform float floorDepth, floorMargin, floorSpread;
 out vec4 o;
-const float N_WATER = 1.333;
+const float N_WATER = 1.333, N_ACRYLIC = 1.49;
 const vec3 ABSORB = vec3(40.0, 12.0, 6.0);    // dye absorption (1/m): red is absorbed most
 float F(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tFs,c,0).r; }
 float Fb(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
@@ -60,38 +64,72 @@ float noise1(float x){ float i = floor(x), f = fract(x); return mix(hash1(i), ha
 float hash2(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
 // the lamp: a small soft source straight above the tank; dir points towards it, in the lab frame
 float lamp(vec2 dir){ float a = atan(dir.x, dir.y); return exp(-a*a/(2.0*lampSigma*lampSigma)); }
+vec2 toLab(vec2 v){ float c = cos(th), s = sin(th); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
+float nOil(){ return N_WATER + boost*(1.47 - N_WATER); }
+// unpolarised Fresnel reflectance from index n1 into n2, si = sine of the angle of incidence
+float fresnel(float si, float n1, float n2){
+  float st = si*n1/n2;
+  if (st >= 1.0) return 1.0;
+  float ci = sqrt(max(1.0 - si*si, 0.0)), ct = sqrt(1.0 - st*st);
+  float rs = (n1*ci - n2*ct)/(n1*ci + n2*ct), rp = (n1*ct - n2*ci)/(n1*ct + n2*ci);
+  return 0.5*(rs*rs + rp*rp);
+}
+// share of the light that crosses an acrylic wall between a medium of index n and air, for
+// u = n·sin(angle to the wall's normal), which Snell's law keeps the same in all three media.
+// Both faces reflect, and the light bounces between them: T = T1·T2/(1 − R1·R2).
+float slab(float u, float n){
+  if (abs(u) >= 1.0) return 0.0;
+  float R1 = fresnel(abs(u)/n, n, N_ACRYLIC), R2 = fresnel(abs(u)/N_ACRYLIC, N_ACRYLIC, 1.0);
+  return (1.0 - R1)*(1.0 - R2)/(1.0 - R1*R2);
+}
 
-// returns the light from the lamp along this ray, and in sky the light from a broad, even sky
+// Light from the lamp along this ray (and in sky the light from a broad, even sky above). At the
+// acrylic the part that gets through to the air is counted, and the reflected rest traced on.
 vec3 trace(vec2 p, vec2 d, out vec3 sky){
-  sky = vec3(0.0);
-  float nOil = N_WATER + boost*(1.47 - N_WATER);
+  vec3 lit = vec3(0.0); sky = vec3(0.0);
+  float no = nOil();
   p += d*h*hash2(p + d);                      // jitter the start to hide stepping patterns
+  p = clamp(p, vec2(1e-5), vec2(L, Hs) - 1e-5);
   bool water = Fb(p) > 0.5;
-  float inWater = 0.0, T = 1.0;               // path length in water; Fresnel transmission
+  float inWater = 0.0, T = 1.0;               // path length in water; share of the light left
+  int hits = 0;                               // times it has met the acrylic
   for (int i = 0; i < 400; i++) {
     vec2 bd = band(p.x);
     if (!water && p.y > bd.y && d.y > 0.0) {             // nothing but oil above: straight to the lid
-      p += d*((Hs - 1e-6 - p.y)/d.y);
-      if (p.x <= 0.0 || p.x >= L) return vec3(0.0);
+      float s = (Hs - 1e-6 - p.y)/d.y;
+      float x = p.x + d.x*s;
+      if (x > 0.0 && x < L) p.y = Hs - 1e-6, p.x = x;
     } else if (water && p.y < bd.x - h && d.y > 0.0) {   // nothing but water up to the band: jump
       float s = (bd.x - p.y)/d.y;
       vec2 q = p + d*s;
-      if (q.x <= 0.0 || q.x >= L) return vec3(0.0);
-      inWater += s; p = q;
+      if (q.x > 0.0 && q.x < L) { inWater += s; p = q; }
     }
     float f0 = Fb(p);
     float ds = abs(f0 - 0.5) > 0.49 ? 1.5*h : 0.5*h;
     vec2 q = p + d*ds;
-    if (q.y >= Hs) {                                     // out through the flat lid into air
-      if (water) inWater += (Hs - p.y)/max(d.y, 1e-3);
-      float sx = (water ? N_WATER : nOil)*d.x;
-      if (abs(sx) >= 1.0) return vec3(0.0);              // totally reflected at the lid
-      vec2 air = vec2(sx, sqrt(1.0 - sx*sx));
-      float c = cos(th), s = sin(th);
-      sky = T*exp(-ABSORB*inWater);
-      return sky*lamp(vec2(c*air.x - s*air.y, s*air.x + c*air.y));
+    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0 || q.y >= Hs) {   // reaches the acrylic
+      float tx = d.x > 0.0 ? (L - p.x)/d.x : d.x < 0.0 ? -p.x/d.x : 1e9;
+      float ty = d.y > 0.0 ? (Hs - p.y)/d.y : d.y < 0.0 ? -p.y/d.y : 1e9;
+      bool side = tx < ty;
+      float t = max(min(tx, ty), 0.0);
+      if (water) inWater += t;
+      p += d*t;
+      float n = water ? N_WATER : no;
+      float u = n*(side ? d.y : d.x);                    // conserved along the wall
+      float Tw = slab(u, n);
+      if (Tw > 0.0) {
+        float co = sqrt(1.0 - u*u);
+        vec2 air = side ? vec2(sign(d.x)*co, u) : vec2(u, sign(d.y)*co);
+        vec2 lab = toLab(air);
+        vec3 e = T*Tw*exp(-ABSORB*inWater);
+        if (lab.y > 0.0) { lit += e*lamp(lab); sky += e; }   // below the tank is the dark floor
+      }
+      T *= 1.0 - Tw;
+      if (T < 0.1 || ++hits >= 4) break;  // weak or many-times reflected light is not worth tracing
+      if (side) d.x = -d.x; else d.y = -d.y;
+      p = clamp(p, vec2(1e-5), vec2(L, Hs) - 1e-5);
+      continue;
     }
-    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0) return vec3(0.0);   // into a wall or the floor
     float f1 = Fb(q);
     if (water) inWater += ds;
     if ((f0 - 0.5)*(f1 - 0.5) < 0.0) {                   // crossed the boundary between p and q
@@ -104,7 +142,7 @@ vec3 trace(vec2 p, vec2 d, out vec3 sky){
                  + noise1(x.x*470.0 + time*3.7 + 41.0)*0.15;
         nrm = normalize(nrm + tng*ripple*rp);            // unresolved capillary ripples
         bool toWater = f1 > f0;
-        float n1 = toWater ? nOil : N_WATER, n2 = toWater ? N_WATER : nOil;
+        float n1 = toWater ? no : N_WATER, n2 = toWater ? N_WATER : no;
         vec2 nn = dot(d, nrm) < 0.0 ? nrm : -nrm;
         vec2 r = refract(d, nn, n1/n2);
         float R0 = (n1 - n2)/(n1 + n2); R0 *= R0;
@@ -118,17 +156,59 @@ vec3 trace(vec2 p, vec2 d, out vec3 sky){
     }
     p = q;
   }
-  return vec3(0.0);
+  return lit;
+}
+
+// a direction at angle a from lab "up", in the tank frame
+vec2 fromUp(float a){ float c = cos(th), s = sin(th); return vec2(c*sin(a) + s*cos(a), -s*sin(a) + c*cos(a)); }
+
+// light on the floor at x (tank frame, along the base), z below the base's outer face (lab vertical)
+vec3 floorLight(float xb, float z, float jit){
+  vec2 up = fromUp(0.0);
+  vec2 P = vec2(xb, -W) - z*up;
+  vec3 acc = vec3(0.0), skyAcc = vec3(0.0), sky; float cs = 0.0;
+  for (int k = 0; k < 256; k++) {
+    if (k >= floorRays) break;
+    float a = floorSpread*((float(k) + jit)/float(floorRays)*2.0 - 1.0);
+    vec2 dir = fromUp(a);                                  // from the floor up towards the base, in air
+    float wt = cos(a); cs += wt;                           // light at a slant is spread over more floor
+    if (dir.y <= 0.05) continue;
+    float t = (-W - P.y)/dir.y;
+    float u = dir.x, sa = u/N_ACRYLIC;
+    float x0 = P.x + t*dir.x + W*sa/sqrt(1.0 - sa*sa);   // where it comes out of the base into the tank
+    if (x0 > 0.0 && x0 < L) {                              // up through the base into the liquids
+      float n = Fb(vec2(x0, 0.5*h)) > 0.5 ? N_WATER : nOil();
+      float Tb = slab(u, n), sl = u/n;
+      vec3 l = trace(vec2(x0, 1e-4), vec2(sl, sqrt(1.0 - sl*sl)), sky);
+      acc += wt*Tb*l; skyAcc += wt*Tb*sky;
+    } else if (x0 > -W && x0 < L + W) {                    // into the bottom of a side wall
+      // carried up the wall by total internal reflection (the wall is tall, so the light leaves
+      // through its top face as often tilted one way as the other)
+      float Ta = slab(u, 1.0), Tt = Ta*Ta;
+      float co = sqrt(1.0 - u*u);
+      vec3 l = vec3(0.5*(lamp(toLab(vec2(u, co))) + lamp(toLab(vec2(-u, co)))));
+      acc += wt*Tt*l; skyAcc += wt*Tt*vec3(1.0);
+    }
+  }
+  vec3 lampLight = acc/cs*(2.0*floorSpread)/(2.5066*lampSigma)*1.4;
+  return mix(lampLight, skyAcc/cs, fill);
 }
 
 void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  if (c.y >= int(lres.y)) {                                // a floor row
+    float fx = (gl_FragCoord.x/lres.x)*(L + 2.0*floorMargin*L) - floorMargin*L;
+    float z = (float(c.y - int(lres.y)) + 0.5)/float(floorRows)*floorDepth*L;
+    o = vec4(floorLight(fx, z, hash2(gl_FragCoord.xy*3.17)), 1.0);
+    return;
+  }
   vec2 p = gl_FragCoord.xy/lres*vec2(L, Hs);
-  float c = cos(th), s = sin(th), jit = hash2(p*7.31);
+  float jit = hash2(p*7.31);
   vec3 acc = vec3(0.0), skyAcc = vec3(0.0), sky;
   for (int k = 0; k < 128; k++) {
     if (k >= rays) break;
     float a = spread*((float(k) + jit)/float(rays)*2.0 - 1.0);   // fan of directions round lab "up"
-    acc += trace(p, vec2(c*sin(a) + s*cos(a), -s*sin(a) + c*cos(a)), sky);
+    acc += trace(p, fromUp(a), sky);
     skyAcc += sky;
   }
   // lamp normalised so that light through a clear lid is about 1; the sky fills the shadows
@@ -136,16 +216,17 @@ void main(){
   o = vec4(mix(lampLight, skyAcc/float(rays), fill), 1.0);
 }`;
 
-/** One direction of a separable Gaussian blur. */
+/** One direction of a separable Gaussian blur; rows below split (the tank) and the rest (the floor) kept apart. */
 const acSoften = HEAD + `
-uniform sampler2D tSrc; uniform ivec2 dir, sres; uniform float sigma;
+uniform sampler2D tSrc; uniform ivec2 dir, sres; uniform float sigma; uniform int split;
 out vec4 o;
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
+  ivec2 lo = ivec2(0, c.y < split ? 0 : split), hi = ivec2(sres.x - 1, c.y < split ? split - 1 : sres.y - 1);
   vec4 s = vec4(0.0); float ws = 0.0;
   for (int i = -3; i <= 3; i++) {
     float w = exp(-float(i*i)/(2.0*sigma*sigma));
-    s += w*texelFetch(tSrc, clamp(c + dir*i, ivec2(0), sres-1), 0); ws += w;
+    s += w*texelFetch(tSrc, clamp(c + dir*i, lo, hi), 0); ws += w;
   }
   o = s/ws;
 }`;
@@ -155,6 +236,7 @@ const acShade = HEAD + `
 uniform sampler2D tF, tLight; uniform ivec2 N; uniform float h, L, Hs;
 uniform vec2 res, lres; uniform vec4 view; uniform float X, th; uniform vec2 pivot;
 uniform float wall, shafts, scatter, floorY; uniform int bgMode;
+uniform int floorRows; uniform float floorDepth, floorMargin;
 out vec4 o;
 float F(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tF,c,0).r; }
 float Fb(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
@@ -162,6 +244,12 @@ float Fb(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - ve
 vec3 Lt(ivec2 c){ c = clamp(c, ivec2(0), ivec2(lres)-1); return texelFetch(tLight,c,0).rgb; }
 vec3 light(vec2 p){ vec2 q = p/vec2(L,Hs)*lres - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
   return mix(mix(Lt(i),Lt(i+ivec2(1,0)),f.x), mix(Lt(i+ivec2(0,1)),Lt(i+ivec2(1,1)),f.x), f.y); }
+// the floor rows: x along the base (tank frame), z the drop below it
+vec3 Ft(ivec2 c){ c = clamp(c, ivec2(0), ivec2(int(lres.x) - 1, floorRows - 1)); return texelFetch(tLight, c + ivec2(0, int(lres.y)), 0).rgb; }
+vec3 floorAt(float x, float z){
+  vec2 q = vec2((x + floorMargin*L)/(L + 2.0*floorMargin*L)*lres.x, z/(floorDepth*L)*float(floorRows)) - 0.5;
+  ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
+  return mix(mix(Ft(i),Ft(i+ivec2(1,0)),f.x), mix(Ft(i+ivec2(0,1)),Ft(i+ivec2(1,1)),f.x), f.y); }
 vec3 backdrop(vec2 w){
   float yv = gl_FragCoord.y/res.y;
   if (bgMode == 0) {   // soft grey studio sweep
@@ -181,22 +269,22 @@ void main(){
     vec3 fl = bg*(dark ? 0.55 : 0.80);
     vec2 q = vec2(c*(w.x - X) + s*floorY, -s*(w.x - X) + c*floorY) + pivot;
     float xb = q.x - q.y/c*s;                             // the point of the base straight above
-    if (xb > 0.0 && xb < L) {
-      float sp = 0.25*dd;                                 // the light spreads as it travels
-      vec3 Lb = vec3(0.0); float ws = 0.0;
-      for (int k = -3; k <= 3; k++) { float wk = exp(-float(k*k)/4.0); Lb += wk*light(vec2(xb + float(k)*sp, 1.5*h)); ws += wk; }
-      Lb /= ws;
-      float edge = smoothstep(0.0, 0.01*L, xb)*smoothstep(0.0, 0.01*L, L - xb);
-      fl += Lb*vec3(0.15,0.62,1.0)*(dark ? 0.55 : 0.45)*exp(-dd/(0.05*L))*edge;
-    }
+    // the light leaves the base heading down and a little towards the viewer: a floor point dd
+    // nearer the viewer is lit by light that has dropped 2·dd below the base
+    fl += floorAt(xb, 2.0*dd)*vec3(0.45,0.80,1.0)*(dark ? 0.55 : 0.45)*exp(-dd/(0.05*L));
     bg = mix(bg, fl, smoothstep(0.0, 1.5*px, dd));
   }
   vec3 col = bg;
   if (b.x > -wall && b.x < L + wall && b.y > -wall && b.y < Hs + wall) {
-    if (b.y < 0.0 || b.y > Hs || b.x < 0.0 || b.x > L) {   // clear acrylic walls with bright edges
+    if (b.y < 0.0 || b.y > Hs || b.x < 0.0 || b.x > L) {   // the clear acrylic walls
+      // the acrylic shows the light travelling through it, scattered a little in its body and
+      // most at its edges: lamp light through the lid, the light that reaches the base, and in
+      // the side walls the lamp light that entered their top faces and is held in by total
+      // internal reflection (about 92% gets in at near-normal incidence)
       float t = max(max(-b.y, b.y - Hs), max(-b.x, b.x - L));
-      col = bg*0.94 + vec3(0.9,0.95,1.0)*(0.35*exp(-(wall - t)/px) + 0.2*exp(-t/px))*(dark ? 0.5 : 1.0);
-      if (b.y < 0.0 && b.x > 0.0 && b.x < L) col = mix(col, col*vec3(0.35,0.75,1.0), 0.5);  // water tints the base
+      vec3 flux = b.x < 0.0 || b.x > L ? vec3(0.92)
+                : b.y > Hs ? light(vec2(b.x, Hs - h)) : light(vec2(b.x, 1.5*h));
+      col = bg*0.94 + flux*vec3(0.9,0.95,1.0)*(0.05 + 0.35*exp(-(wall - t)/px) + 0.2*exp(-t/px))*(dark ? 0.5 : 1.0);
     } else {
       float f = Fb(b), fw = max(fwidth(f), 1e-4);
       float a = smoothstep(-0.9, 0.9, (f - 0.5)/fw);

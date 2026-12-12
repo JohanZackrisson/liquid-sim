@@ -49,6 +49,21 @@ it.skipIf(!engines[0].available)('lamp light fades with depth in the dyed water 
   const beside = rowMean(Math.round(lh * 0.4), ...side);
   expect(Math.abs(underDrop - beside)).toBeGreaterThan(0.05 * beside);  // the drop bends the light
   expect(ACRYLIC.rays).toBeGreaterThan(8);
+
+  // the floor rows: light that came out through the base has crossed the dyed water, so it is blue;
+  // light piped down inside a side wall has crossed no dye, so it is white and brighter
+  const floor = (x: number) => {   // x along the base (m), at the smallest drop below it
+    const L = opts.L, m = ACRYLIC.floorMargin * L;
+    const i = Math.round((x + m) / (L + 2 * m) * lw - 0.5), k = 4 * (i + lh * lw);
+    return { r: rgba[k], b: rgba[k + 2] };
+  };
+  const under = floor(0.3 * opts.L), wall = floor(-ACRYLIC.wall * opts.L / 2);
+  expect(under.b).toBeGreaterThan(0.1);
+  expect(under.r).toBeLessThan(0.5 * under.b);
+  expect(wall.r).toBeGreaterThan(0.5);
+  expect(wall.r).toBeLessThan(1.2);   // about 1.09; without the Fresnel losses at the faces it crosses, 1.28
+  expect(wall.r).toBeGreaterThan(0.8 * wall.b);
+  expect(wall.r).toBeGreaterThan(3 * under.r);
 });
 
 it.skipIf(!engines.every(e => e.available))('WebGL2 and WebGPU draw the same acrylic picture', async () => {

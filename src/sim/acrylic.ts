@@ -5,10 +5,20 @@
 //   1. smooth the volume fraction a little, so interface normals are not stair-stepped, and find
 //      per column the band of rows where the two liquids mix (rays skip straight through the rest);
 //   2. for each texel of a light texture, trace `rays` rays back towards the lamp: each ray bends at
-//      the oil/water boundary (Snell's law, Fresnel loss, total internal reflection), is absorbed by
-//      the blue dye, and leaves through the flat lid into air. The light is the sum over rays of the
-//      lamp's brightness in the exit direction, so where the boundary bends many rays onto the lamp
-//      the light is focused into caustics, and under drops and overhangs it is shadowed;
+//      the oil/water boundary (Snell's law, Fresnel loss, total internal reflection) and is absorbed
+//      by the blue dye. Where it meets the acrylic (lid, side walls or base) it splits: the part the
+//      slab lets through (liquid → acrylic → air, Fresnel at both faces, total internal reflection)
+//      looks out into the room in the direction Snell's law gives, and the rest is reflected back
+//      into the liquid and traced on. The light is the sum of the lamp's brightness over all the
+//      exit directions, so where the boundary bends many rays onto the lamp the light is focused
+//      into caustics, and under drops and overhangs it is shadowed. (Lamp light that enters through
+//      a side wall arrives at grazing incidence and is mostly reflected: a separate fan of rays for
+//      it changed the picture by under 1/255 on average and tripled the cost, so it is left out.)
+//      A ray stops after its fourth meeting with the acrylic, or when under 10% of it is left;
+//      extra rows of the same texture hold the floor under the tank: from each floor point a fan of
+//      rays goes up, refracts into the base (air → acrylic → liquid) and is traced on, and rays that
+//      enter under a side wall are piped up inside the acrylic by total internal reflection and
+//      leave through the top of the wall;
 //   3. blur that texture very slightly, then shade every pixel: the backdrop seen through the
 //      liquids (Beer-Lambert) plus the lamp light scattered by the dye, and a thin meniscus line.
 
@@ -29,9 +39,15 @@ export const ACRYLIC = {
   scatter: { light: 0.25, dark: 0.9 },
   /** acrylic wall thickness as a fraction of the tank length */
   wall: 0.012,
+  /** floor rows in the light texture, the deepest drop below the base they cover (× L), and the
+   *  floor's extent beyond each end of the tank (× L) */
+  floorRows: 16, floorDepth: 0.12, floorMargin: 0.05,
+  /** rays per floor point, over ± this angle (rad) round straight up */
+  floorRays: 64, floorSpread: 1.2,
 };
 
-/** Light texture size: twice the grid resolution for coarse grids, the grid itself above 256 cells. */
+/** Light texture size: twice the grid resolution for coarse grids, the grid itself above 256 cells.
+ *  The texture has ACRYLIC.floorRows more rows above these, for the floor. */
 export function lightGridSize(nx: number, ny: number): [number, number] {
   const s = nx <= 256 ? 2 : 1;
   return [nx * s, ny * s];

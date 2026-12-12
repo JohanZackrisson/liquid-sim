@@ -12,6 +12,8 @@ struct Ac {
   h: f32, L: f32, Hs: f32, th: f32,
   time: f32, lampSigma: f32, spread: f32, boost: f32,
   ripple: f32, rays: i32, soften: f32, fill: f32,
+  W: f32, floorRows: i32, _a: i32, _b: i32,
+  floorRays: i32, floorSpread: f32, floorDepth: f32, floorMargin: f32,
 };
 `;
 
@@ -59,6 +61,7 @@ const LIGHT = AC_STRUCT + `
 @group(0) @binding(2) var<storage, read> band: array<vec2f>;
 @group(0) @binding(3) var<storage, read_write> lightOut: array<vec4f>;
 const N_WATER = 1.333;
+const N_ACRYLIC = 1.49;
 const ABSORB = vec3f(40.0, 12.0, 6.0);
 fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)); return Fs[q.x + q.y * ac.nx]; }
 fn Fb(p: vec2f) -> f32 {
@@ -71,41 +74,71 @@ fn hash1(n: f32) -> f32 { return fract(sin(n * 127.1) * 43758.5453); }
 fn noise1(x: f32) -> f32 { let i = floor(x); let f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)) * 2.0 - 1.0; }
 fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453); }
 fn lamp(dir: vec2f) -> f32 { let a = atan2(dir.x, dir.y); return exp(-a * a / (2.0 * ac.lampSigma * ac.lampSigma)); }
+fn toLab(v: vec2f) -> vec2f { let c = cos(ac.th); let s = sin(ac.th); return vec2f(c * v.x - s * v.y, s * v.x + c * v.y); }
+fn fromUp(a: f32) -> vec2f { let c = cos(ac.th); let s = sin(ac.th); return vec2f(c * sin(a) + s * cos(a), -s * sin(a) + c * cos(a)); }
+fn nOil() -> f32 { return N_WATER + ac.boost * (1.47 - N_WATER); }
+fn fresnel(si: f32, n1: f32, n2: f32) -> f32 {
+  let st = si * n1 / n2;
+  if (st >= 1.0) { return 1.0; }
+  let ci = sqrt(max(1.0 - si * si, 0.0)); let ct = sqrt(1.0 - st * st);
+  let rs = (n1 * ci - n2 * ct) / (n1 * ci + n2 * ct); let rp = (n1 * ct - n2 * ci) / (n1 * ct + n2 * ci);
+  return 0.5 * (rs * rs + rp * rp);
+}
+fn slab(u: f32, n: f32) -> f32 {
+  if (abs(u) >= 1.0) { return 0.0; }
+  let R1 = fresnel(abs(u) / n, n, N_ACRYLIC); let R2 = fresnel(abs(u) / N_ACRYLIC, N_ACRYLIC, 1.0);
+  return (1.0 - R1) * (1.0 - R2) / (1.0 - R1 * R2);
+}
 
-// .rgb: light from the lamp along this ray; .sky: light from a broad, even sky
+// lamp: light from the lamp along this ray; sky: light from a broad, even sky above
 struct Ray { lamp: vec3f, sky: vec3f };
 fn trace(p0: vec2f, d0: vec2f) -> Ray {
-  let none = Ray(vec3f(0.0), vec3f(0.0));
-  let nOil = N_WATER + ac.boost * (1.47 - N_WATER);
+  let no = nOil();
   let h = ac.h; let L = ac.L; let Hs = ac.Hs;
+  var lit = vec3f(0.0); var sky = vec3f(0.0);
   var d = d0;
-  var p = p0 + d * h * hash2(p0 + d0);
+  var p = clamp(p0 + d * h * hash2(p0 + d0), vec2f(1e-5), vec2f(L, Hs) - 1e-5);
   var water = Fb(p) > 0.5;
-  var inWater = 0.0; var T = 1.0;
+  var inWater = 0.0; var T = 1.0; var hits = 0;
   for (var it = 0; it < 400; it++) {
     let bd = bandAt(p.x);
     if (!water && p.y > bd.y && d.y > 0.0) {
-      p += d * ((Hs - 1e-6 - p.y) / d.y);
-      if (p.x <= 0.0 || p.x >= L) { return none; }
+      let s = (Hs - 1e-6 - p.y) / d.y;
+      let x = p.x + d.x * s;
+      if (x > 0.0 && x < L) { p = vec2f(x, Hs - 1e-6); }
     } else if (water && p.y < bd.x - h && d.y > 0.0) {
       let s = (bd.x - p.y) / d.y;
       let q = p + d * s;
-      if (q.x <= 0.0 || q.x >= L) { return none; }
-      inWater += s; p = q;
+      if (q.x > 0.0 && q.x < L) { inWater += s; p = q; }
     }
     let f0 = Fb(p);
     let ds = select(0.5 * h, 1.5 * h, abs(f0 - 0.5) > 0.49);
     let q = p + d * ds;
-    if (q.y >= Hs) {
-      if (water) { inWater += (Hs - p.y) / max(d.y, 1e-3); }
-      let sx = select(nOil, N_WATER, water) * d.x;
-      if (abs(sx) >= 1.0) { return none; }
-      let air = vec2f(sx, sqrt(1.0 - sx * sx));
-      let c = cos(ac.th); let s = sin(ac.th);
-      let sky = T * exp(-ABSORB * inWater);
-      return Ray(sky * lamp(vec2f(c * air.x - s * air.y, s * air.x + c * air.y)), sky);
+    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0 || q.y >= Hs) {
+      var tx = 1e9; var ty = 1e9;
+      if (d.x > 0.0) { tx = (L - p.x) / d.x; } else if (d.x < 0.0) { tx = -p.x / d.x; }
+      if (d.y > 0.0) { ty = (Hs - p.y) / d.y; } else if (d.y < 0.0) { ty = -p.y / d.y; }
+      let side = tx < ty;
+      let t = max(min(tx, ty), 0.0);
+      if (water) { inWater += t; }
+      p += d * t;
+      let n = select(no, N_WATER, water);
+      let u = n * select(d.x, d.y, side);
+      let Tw = slab(u, n);
+      if (Tw > 0.0) {
+        let co = sqrt(1.0 - u * u);
+        let air = select(vec2f(u, sign(d.y) * co), vec2f(sign(d.x) * co, u), side);
+        let lab = toLab(air);
+        let e = T * Tw * exp(-ABSORB * inWater);
+        if (lab.y > 0.0) { lit += e * lamp(lab); sky += e; }
+      }
+      T *= 1.0 - Tw;
+      hits++;
+      if (T < 0.1 || hits >= 4) { break; }
+      if (side) { d.x = -d.x; } else { d.y = -d.y; }
+      p = clamp(p, vec2f(1e-5), vec2f(L, Hs) - 1e-5);
+      continue;
     }
-    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0) { return none; }
     let f1 = Fb(q);
     if (water) { inWater += ds; }
     if ((f0 - 0.5) * (f1 - 0.5) < 0.0) {
@@ -119,7 +152,7 @@ fn trace(p0: vec2f, d0: vec2f) -> Ray {
                + noise1(x.x * 470.0 + t * 3.7 + 41.0) * 0.15;
         nrm = normalize(nrm + tng * ac.ripple * rp);
         let toWater = f1 > f0;
-        let n1 = select(N_WATER, nOil, toWater); let n2 = select(nOil, N_WATER, toWater);
+        let n1 = select(N_WATER, no, toWater); let n2 = select(no, N_WATER, toWater);
         let nn = select(-nrm, nrm, dot(d, nrm) < 0.0);
         let r = refract(d, nn, n1 / n2);
         var R0 = (n1 - n2) / (n1 + n2); R0 *= R0;
@@ -133,19 +166,54 @@ fn trace(p0: vec2f, d0: vec2f) -> Ray {
     }
     p = q;
   }
-  return none;
+  return Ray(lit, sky);
+}
+
+fn floorLight(xb: f32, z: f32, jit: f32) -> vec3f {
+  let W = ac.W; let L = ac.L;
+  let P = vec2f(xb, -W) - z * fromUp(0.0);
+  var acc = vec3f(0.0); var skyAcc = vec3f(0.0); var cs = 0.0;
+  for (var k = 0; k < ac.floorRays; k++) {
+    let a = ac.floorSpread * ((f32(k) + jit) / f32(ac.floorRays) * 2.0 - 1.0);
+    let dir = fromUp(a);
+    let wt = cos(a); cs += wt;
+    if (dir.y <= 0.05) { continue; }
+    let t = (-W - P.y) / dir.y;
+    let u = dir.x; let sa = u / N_ACRYLIC;
+    let x0 = P.x + t * dir.x + W * sa / sqrt(1.0 - sa * sa);
+    if (x0 > 0.0 && x0 < L) {
+      let n = select(nOil(), N_WATER, Fb(vec2f(x0, 0.5 * ac.h)) > 0.5);
+      let Tb = slab(u, n); let sl = u / n;
+      let r = trace(vec2f(x0, 1e-4), vec2f(sl, sqrt(1.0 - sl * sl)));
+      acc += wt * Tb * r.lamp; skyAcc += wt * Tb * r.sky;
+    } else if (x0 > -W && x0 < L + W) {
+      let Ta = slab(u, 1.0); let Tt = Ta * Ta;
+      let co = sqrt(1.0 - u * u);
+      let l = vec3f(0.5 * (lamp(toLab(vec2f(u, co))) + lamp(toLab(vec2f(-u, co)))));
+      acc += wt * Tt * l; skyAcc += wt * Tt * vec3f(1.0);
+    }
+  }
+  let lampLight = acc / cs * (2.0 * ac.floorSpread) / (2.5066 * ac.lampSigma) * 1.4;
+  return mix(lampLight, skyAcc / cs, ac.fill);
 }
 
 @compute @workgroup_size(${WG}, ${WG})
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let c = vec2i(id.xy);
-  if (c.x >= ac.lw || c.y >= ac.lh) { return; }
-  let p = (vec2f(c) + 0.5) / vec2f(f32(ac.lw), f32(ac.lh)) * vec2f(ac.L, ac.Hs);
-  let cs = cos(ac.th); let sn = sin(ac.th); let jit = hash2(p * 7.31);
+  if (c.x >= ac.lw || c.y >= ac.lh + ac.floorRows) { return; }
+  let fc = vec2f(c) + 0.5;
+  if (c.y >= ac.lh) {
+    let fx = fc.x / f32(ac.lw) * (ac.L + 2.0 * ac.floorMargin * ac.L) - ac.floorMargin * ac.L;
+    let z = (f32(c.y - ac.lh) + 0.5) / f32(ac.floorRows) * ac.floorDepth * ac.L;
+    lightOut[c.x + c.y * ac.lw] = vec4f(floorLight(fx, z, hash2(fc * 3.17)), 1.0);
+    return;
+  }
+  let p = fc / vec2f(f32(ac.lw), f32(ac.lh)) * vec2f(ac.L, ac.Hs);
+  let jit = hash2(p * 7.31);
   var acc = vec3f(0.0); var skyAcc = vec3f(0.0);
   for (var k = 0; k < ac.rays; k++) {
     let a = ac.spread * ((f32(k) + jit) / f32(ac.rays) * 2.0 - 1.0);
-    let r = trace(p, vec2f(cs * sin(a) + sn * cos(a), -sn * sin(a) + cs * cos(a)));
+    let r = trace(p, fromUp(a));
     acc += r.lamp; skyAcc += r.sky;
   }
   let lampLight = acc / f32(ac.rays) * (2.0 * ac.spread) / (2.5066 * ac.lampSigma) * 1.4;
@@ -161,11 +229,14 @@ struct Dir { x: i32, y: i32, _a: i32, _b: i32 };
 @compute @workgroup_size(${WG}, ${WG})
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let c = vec2i(id.xy);
-  if (c.x >= ac.lw || c.y >= ac.lh) { return; }
+  let rows = ac.lh + ac.floorRows;
+  if (c.x >= ac.lw || c.y >= rows) { return; }
+  // the tank rows and the floor rows are blurred separately
+  let lo = vec2i(0, select(ac.lh, 0, c.y < ac.lh)); let hi = vec2i(ac.lw - 1, select(rows - 1, ac.lh - 1, c.y < ac.lh));
   var s = vec4f(0.0); var ws = 0.0;
   for (var i = -3; i <= 3; i++) {
     let w = exp(-f32(i * i) / (2.0 * ac.soften * ac.soften));
-    let q = clamp(c + vec2i(dir.x, dir.y) * i, vec2i(0), vec2i(ac.lw - 1, ac.lh - 1));
+    let q = clamp(c + vec2i(dir.x, dir.y) * i, lo, hi);
     s += w * src[q.x + q.y * ac.lw]; ws += w;
   }
   dst[c.x + c.y * ac.lw] = s / ws;
@@ -178,6 +249,7 @@ struct View {
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, lw: i32, lh: i32,
   shafts: f32, scatter: f32, bgMode: i32, floorY: f32,
+  floorRows: i32, floorDepth: f32, floorMargin: f32, _pad: f32,
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> F: array<f32>;
@@ -194,6 +266,16 @@ fn Lt(c: vec2i) -> vec3f { let q = clamp(c, vec2i(0), vec2i(view.lw - 1, view.lh
 fn lightAt(p: vec2f) -> vec3f {
   let q = p / vec2f(view.L, view.Hs) * vec2f(f32(view.lw), f32(view.lh)) - 0.5; let i = vec2i(floor(q)); let f = q - vec2f(i);
   return mix(mix(Lt(i), Lt(i + vec2i(1, 0)), f.x), mix(Lt(i + vec2i(0, 1)), Lt(i + vec2i(1, 1)), f.x), f.y);
+}
+fn Ft(c: vec2i) -> vec3f {
+  let q = clamp(c, vec2i(0), vec2i(view.lw - 1, view.floorRows - 1));
+  return lightIn[q.x + (q.y + view.lh) * view.lw].rgb;
+}
+fn floorAt(x: f32, z: f32) -> vec3f {
+  let L = view.L;
+  let q = vec2f((x + view.floorMargin * L) / (L + 2.0 * view.floorMargin * L) * f32(view.lw), z / (view.floorDepth * L) * f32(view.floorRows)) - 0.5;
+  let i = vec2i(floor(q)); let f = q - vec2f(i);
+  return mix(mix(Ft(i), Ft(i + vec2i(1, 0)), f.x), mix(Ft(i + vec2i(0, 1)), Ft(i + vec2i(1, 1)), f.x), f.y);
 }
 fn backdrop(w: vec2f, yv: f32) -> vec3f {
   if (view.bgMode == 0) {
@@ -216,14 +298,7 @@ fn backdrop(w: vec2f, yv: f32) -> vec3f {
     var fl = bg * select(0.80, 0.55, dark);
     let q = vec2f(c * (w.x - view.X) + s * view.floorY, -s * (w.x - view.X) + c * view.floorY) + view.pivot;
     let xb = q.x - q.y / c * s;
-    if (xb > 0.0 && xb < L) {
-      let sp = 0.25 * dd; let yb = 1.5 * h;
-      var Lb = vec3f(0.0); var ws = 0.0;
-      for (var k = -3; k <= 3; k++) { let wk = exp(-f32(k * k) / 4.0); Lb += wk * lightAt(vec2f(xb + f32(k) * sp, yb)); ws += wk; }
-      Lb /= ws;
-      let edge = smoothstep(0.0, 0.01 * L, xb) * smoothstep(0.0, 0.01 * L, L - xb);
-      fl += Lb * vec3f(0.15, 0.62, 1.0) * select(0.45, 0.55, dark) * exp(-dd / (0.05 * L)) * edge;
-    }
+    fl += floorAt(xb, 2.0 * dd) * vec3f(0.45, 0.80, 1.0) * select(0.45, 0.55, dark) * exp(-dd / (0.05 * L));
     bg = mix(bg, fl, smoothstep(0.0, 1.5 * px, dd));
   }
   // computed for every pixel so that fwidth sees uniform control flow
@@ -233,8 +308,9 @@ fn backdrop(w: vec2f, yv: f32) -> vec3f {
   if (b.x > -wall && b.x < L + wall && b.y > -wall && b.y < Hs + wall) {
     if (b.y < 0.0 || b.y > Hs || b.x < 0.0 || b.x > L) {
       let t = max(max(-b.y, b.y - Hs), max(-b.x, b.x - L));
-      col = bg * 0.94 + vec3f(0.9, 0.95, 1.0) * (0.35 * exp(-(wall - t) / px) + 0.2 * exp(-t / px)) * select(1.0, 0.5, dark);
-      if (b.y < 0.0 && b.x > 0.0 && b.x < L) { col = mix(col, col * vec3f(0.35, 0.75, 1.0), 0.5); }
+      var flux = vec3f(0.92);
+      if (b.x >= 0.0 && b.x <= L) { flux = select(lightAt(vec2f(b.x, 1.5 * h)), lightAt(vec2f(b.x, Hs - h)), b.y > Hs); }
+      col = bg * 0.94 + flux * vec3f(0.9, 0.95, 1.0) * (0.05 + 0.35 * exp(-(wall - t) / px) + 0.2 * exp(-t / px)) * select(1.0, 0.5, dark);
     } else {
       let a = smoothstep(-0.9, 0.9, (f - 0.5) / fw);
       let I = lightAt(b);
@@ -300,9 +376,9 @@ export class AcrylicRenderer {
     const [lw, lh] = lightGridSize(nx, ny);
     Object.assign(this, { nx, ny, lw, lh });
     const buf = (bytes: number, usage: number) => { const b = dev.createBuffer({ size: Math.max(16, bytes), usage }); this.buffers.push(b); return b; };
-    const Fs = buf(nx * ny * 4, S), band = buf(nx * 8, S), light = buf(lw * lh * 16, S), tmp = buf(lw * lh * 16, S), soft = buf(lw * lh * 16, S);
-    this.acUniform = buf(64, U);
-    this.viewUniform = buf(80, U);
+    const Fs = buf(nx * ny * 4, S), band = buf(nx * 8, S), rows = lh + ACRYLIC.floorRows, light = buf(lw * rows * 16, S), tmp = buf(lw * rows * 16, S), soft = buf(lw * rows * 16, S);
+    this.acUniform = buf(96, U);
+    this.viewUniform = buf(96, U);
     const dirX = buf(16, U), dirY = buf(16, U);
     dev.queue.writeBuffer(dirX, 0, new Int32Array([1, 0, 0, 0]));
     dev.queue.writeBuffer(dirY, 0, new Int32Array([0, 1, 0, 0]));
@@ -333,19 +409,22 @@ export class AcrylicRenderer {
       this.nx, this.ny, this.lw, this.lh,
       f(g.h), f(g.L), f(g.Hs), f(o.th),
       f(g.time), f(ACRYLIC.lampSigma), f(ACRYLIC.spread), f(ACRYLIC.refractionBoost),
-      f(ACRYLIC.ripple), ACRYLIC.rays, f(ACRYLIC.soften), f(ACRYLIC.fill)]));
+      f(ACRYLIC.ripple), ACRYLIC.rays, f(ACRYLIC.soften), f(ACRYLIC.fill),
+      f(ACRYLIC.wall * g.L), ACRYLIC.floorRows, 0, 0,
+      ACRYLIC.floorRays, f(ACRYLIC.floorSpread), f(ACRYLIC.floorDepth), f(ACRYLIC.floorMargin)]));
     dev.queue.writeBuffer(this.viewUniform!, 0, pack([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]),
       f(o.view[2]), f(o.X), f(o.th), f(Math.max(ACRYLIC.wall * g.L, 3 * o.view[2])),
       f(g.L), f(g.Hs), f(g.L / 2), f(g.pivotY * g.Hs),
       this.nx, this.ny, this.lw, this.lh,
-      f((o.shafts ?? 0.2) * (dark ? 2 : 1)), f(dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light), dark ? 1 : 0, f(floorLevel(g.L, g.Hs, g.pivotY, g.tilt, o.view[2]))]));
+      f((o.shafts ?? 0.2) * (dark ? 2 : 1)), f(dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light), dark ? 1 : 0, f(floorLevel(g.L, g.Hs, g.pivotY, g.tilt, o.view[2])),
+      ACRYLIC.floorRows, f(ACRYLIC.floorDepth), f(ACRYLIC.floorMargin), f(0)]));
     const enc = dev.createCommandEncoder();
     const cp = enc.beginComputePass();
     const run = (pipe: GPUComputePipeline, group: GPUBindGroup, x: number, y = 1) => {
       cp.setPipeline(pipe); cp.setBindGroup(0, group); cp.dispatchWorkgroups(x, y);
     };
-    const G = this.groups, wl = Math.ceil(this.lw / WG), hl = Math.ceil(this.lh / WG);
+    const G = this.groups, wl = Math.ceil(this.lw / WG), hl = Math.ceil((this.lh + ACRYLIC.floorRows) / WG);
     run(this.pipes.smooth, G.smooth, Math.ceil(this.nx / WG), Math.ceil(this.ny / WG));
     run(this.pipes.columns, G.columns, Math.ceil(this.nx / 64));
     run(this.pipes.light, G.light, wl, hl);

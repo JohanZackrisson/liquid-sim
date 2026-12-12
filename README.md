@@ -73,8 +73,12 @@ of sway and roll: Euler, centrifugal and Coriolis), on a staggered (MAC) grid:
 with translucent dyed water and clear oil, lit by a small lamp above the tank. Every frame a
 light pass traces 32 rays per light texel back towards the lamp: each ray refracts at the
 oil/water boundary (Snell's law with Fresnel loss and total internal reflection; the index
-difference is exaggerated 3.5× because the real one makes a very weak lens), is absorbed by the
-dye, and leaves through the lid. Where the waves bend many rays onto the lamp the light is focused
+difference is exaggerated 2× because the real one makes a very weak lens) and is absorbed by the
+dye. At the acrylic (n = 1.49) each ray splits: the share that crosses the wall into air (Fresnel
+at both faces, total internal reflection) looks out in the direction Snell's law gives, and the
+reflected rest is traced on. Extra rows of the light texture hold the floor under the tank: rays go
+up from each floor point, refract into the base and are traced through the liquids, and rays that
+enter under a side wall are piped up it by total internal reflection. Where the waves bend many rays onto the lamp the light is focused
 into caustics; drops and overhangs cast shadows. Fine capillary ripples the grid cannot resolve are
 added to the boundary normal in this pass only. See `src/sim/acrylic.ts`.
 
@@ -104,7 +108,7 @@ machine. Set `HARDWARE_GPU=1` to run them on the graphics card instead.
 | `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
 | `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory (slightly slower, from viscosity) and decays slowly |
 | `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields after 300 steps of violent forcing |
-| `tests/gpu/acrylic.test.ts` | the traced light fades with depth in the dye (within Beer–Lambert) and is bent by a drop; WebGL2 and WebGPU draw the same acrylic picture |
+| `tests/gpu/acrylic.test.ts` | the traced light fades with depth in the dye (within Beer–Lambert) and is bent by a drop; the floor is blue under the water and white (piped, with Fresnel losses) under the walls; WebGL2 and WebGPU draw the same acrylic picture |
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
 
 The tests were checked against deliberate mistakes: removing the conservative dilation term,

@@ -308,23 +308,25 @@ export class WebGLSim implements Solver {
   /** The acrylic look: smooth F, find the mixing band, trace the lamp light, soften it, shade. */
   private renderAcrylic(o: RenderView): void {
     const k = this.k, N = this.gridSize, h = this.h, p = this.p;
-    const [lw, lh] = lightGridSize(this.nx, this.ny);
+    const [lw, lh] = lightGridSize(this.nx, this.ny), fr = ACRYLIC.floorRows;
     const A = this.acrylic ??= {
       Fs: k.texture(this.nx, this.ny), band: k.texture(this.nx, 1, 'RGBA'),
-      light: k.texture(lw, lh, 'RGBA'), tmp: k.texture(lw, lh, 'RGBA'), soft: k.texture(lw, lh, 'RGBA'),
+      light: k.texture(lw, lh + fr, 'RGBA'), tmp: k.texture(lw, lh + fr, 'RGBA'), soft: k.texture(lw, lh + fr, 'RGBA'),
     };
-    const sres = [lw, lh];
+    const sres = [lw, lh + fr], lres = [lw, lh];
+    const floorU = { floorRows: fr, floorDepth: ACRYLIC.floorDepth, floorMargin: ACRYLIC.floorMargin };
     k.run('acSmooth', A.Fs, { tF: this.F[0], N });
     k.run('acColumns', A.band, { tFs: A.Fs, N, h });
     k.run('acLight', A.light, {
-      tFs: A.Fs, tCols: A.band, N, h, L: p.L, Hs: this.Hs, th: o.th, time: this.time, lres: sres,
+      tFs: A.Fs, tCols: A.band, N, h, L: p.L, Hs: this.Hs, th: o.th, time: this.time, W: ACRYLIC.wall * p.L, lres,
       lampSigma: ACRYLIC.lampSigma, spread: ACRYLIC.spread, boost: ACRYLIC.refractionBoost, ripple: ACRYLIC.ripple, fill: ACRYLIC.fill, rays: ACRYLIC.rays,
+      floorRays: ACRYLIC.floorRays, floorSpread: ACRYLIC.floorSpread, ...floorU,
     });
-    k.run('acSoften', A.tmp, { tSrc: A.light, dir: [1, 0], sres, sigma: ACRYLIC.soften });
-    k.run('acSoften', A.soft, { tSrc: A.tmp, dir: [0, 1], sres, sigma: ACRYLIC.soften });
+    k.run('acSoften', A.tmp, { tSrc: A.light, dir: [1, 0], sres, sigma: ACRYLIC.soften, split: lh });
+    k.run('acSoften', A.soft, { tSrc: A.tmp, dir: [0, 1], sres, sigma: ACRYLIC.soften, split: lh });
     const dark = o.look === 'acrylic-dark';
     k.run('acShade', null, {
-      tF: this.F[0], tLight: A.soft, N, h, L: p.L, Hs: this.Hs, res: o.res, lres: sres, view: [...o.view, 0],
+      tF: this.F[0], tLight: A.soft, N, h, L: p.L, Hs: this.Hs, res: o.res, lres, ...floorU, view: [...o.view, 0],
       X: o.X, th: o.th, pivot: [p.L / 2, p.pivotY * this.Hs], wall: Math.max(ACRYLIC.wall * p.L, 3 * o.view[2]),
       shafts: (o.shafts ?? 0.2) * (dark ? 2 : 1), scatter: dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light, bgMode: dark ? 1 : 0,
       floorY: floorLevel(p.L, this.Hs, p.pivotY, p.rollAmp, o.view[2]),
