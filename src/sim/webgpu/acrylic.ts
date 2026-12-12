@@ -233,8 +233,6 @@ fn backdrop(w: vec2f, yv: f32) -> vec3f {
       let up = g.y / max(length(g), 1e-6);
       col += vec3f(0.75, 0.92, 1.0) * exp(-(dist - 1.0) * (dist - 1.0) / 0.9) * (0.45 + 0.35 * up) * select(0.8, 0.6, dark);
       col *= 1.0 - 0.18 * exp(-(dist + 1.2) * (dist + 1.2) / 0.8);
-      let u = (b.x - 0.6 * b.y) / L;
-      col += vec3f(smoothstep(0.08, 0.0, abs(u - 0.2)) * 0.04 + smoothstep(0.01, 0.0, abs(u - 0.27)) * 0.05);
       col += vec3f(0.10 * exp(-(Hs - b.y) / (1.5 * px)) + 0.06 * exp(-b.y / (1.5 * px)));
     }
   } else if (!dark) {
