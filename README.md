@@ -1,0 +1,115 @@
+# Oil and water sloshing tank
+
+A real-time simulation of a sealed, completely full tank, half water and half light mineral oil,
+that sways or rolls slowly. Driven near its internal resonance, the interface between the
+liquids steepens, breaks and rolls up into turbulent billows. It runs in the browser on the GPU,
+with WebGPU where available and WebGL2 otherwise.
+
+Written in TypeScript with Vue 3, built with Vite.
+
+## Getting started
+
+```
+npm install
+npm run dev        # development server with hot reload, at http://localhost:5173
+npm run build      # type-check, then write the self-contained page dist/index.html
+npm run preview    # serve the built page
+npm run typecheck  # type-check only
+```
+
+`dist/index.html` is a single file with everything inlined, so it can be opened straight from
+disk or sent to someone. Add `#webgl` to the address to force the WebGL2 engine.
+
+## Project layout
+
+```
+index.html                  page shell (Vite entry)
+src/
+  main.ts                   creates the Vue app
+  App.vue                   page layout
+  style.css                 page styles
+  controller.ts             runs the simulation for the page: engine choice, main loop,
+                            settings → solver, statistics for the read-outs, profiling
+  composables/
+    useFullScreen.ts        full screen, with a fill-the-window fallback for iPhone Safari
+  components/
+    SimulationStage.vue     canvas, full-screen button, read-outs
+    ControlPanel.vue        all controls
+    RangeControl.vue        labelled slider
+    SegmentedControl.vue    row of toggle buttons
+    InfoCards.vue           "what is solved / how it was checked" text
+  sim/                      the solver, independent of Vue
+    index.ts                everything the solver exports
+    types.ts                the Solver interface both engines implement
+    physics.ts              parameters, tank motion, time-step limit, grid, initial interface, theory
+    webgl/shaders.ts        GLSL kernels
+    webgl/kernels.ts        small WebGL2 helper (textures, running a shader)
+    webgl/solver.ts         WebGLSim: one time step, multigrid, statistics, drawing
+    webgpu/kernels.ts       WGSL kernels and the drawing shader
+    webgpu/solver.ts        WebGPUSim: the same solver on compute shaders
+tests/
+  unit/                     tests of the physics helpers (Node)
+  gpu/                      tests of both solvers (headless Chrome)
+experiments/                longer accuracy studies (npm run experiment)
+vitest.config.ts            test set-up
+```
+
+## The method
+
+Two-phase incompressible Navier–Stokes in the tank's own frame (gravity plus the inertial forces
+of sway and roll: Euler, centrifugal and Coriolis), on a staggered (MAC) grid:
+
+- **Interface:** geometric volume-of-fluid with PLIC reconstruction (mixed Youngs-centred normals)
+  and the Weymouth–Yue conservative direction-split advection, so each liquid's volume is
+  conserved to round-off.
+- **Surface tension:** height-function curvature with balanced-force CSF.
+- **Momentum:** SSP-RK2, 3rd-order upwind advection, variable-viscosity stress, no-slip walls.
+- **Pressure:** variable-density projection solved by geometric multigrid (red-black Gauss–Seidel,
+  direct solve of the coarsest level).
+
+Both engines do the same arithmetic in the same order. Units are SI. In the code, liquid 1 is
+water and liquid 2 is oil, and `F` is the water fraction of a cell. The header comment of
+`src/sim/webgl/solver.ts` describes one time step in detail.
+
+## Tests
+
+```
+npm test              # everything (about 2 minutes)
+npm run test:unit     # physics helpers only, in Node (under a second)
+npm run test:gpu      # both solvers in headless Chrome
+npm run test:watch    # re-run the unit tests on every change
+```
+
+The GPU tests run every check on both engines (WebGL2 and WebGPU). They use your installed
+Google Chrome through Playwright (set `CHROME` to another browser executable if needed) and run on
+SwiftShader, Chrome's CPU implementation of WebGL2/WebGPU, so they give the same results on every
+machine. Set `HARDWARE_GPU=1` to run them on the graphics card instead.
+
+| File | What it checks |
+|---|---|
+| `tests/unit/physics.test.ts` | PLIC cut volumes, initial interface volumes, grid and multigrid layout, tank-motion derivatives, forcing, time-step limit, step splitting, two-layer wave theory |
+| `tests/gpu/conservation.test.ts` | each liquid's volume is conserved (drift < 1e-5) and F stays in [0, 1] while the interface overturns |
+| `tests/gpu/rest.test.ts` | a level interface stays at rest, with the right hydrostatic pressure gradient in each layer |
+| `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
+| `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory (slightly slower, from viscosity) and decays slowly |
+| `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields after 300 steps of violent forcing |
+| `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
+
+The tests were checked against deliberate mistakes: removing the conservative dilation term,
+weakening the surface tension by 10%, and weakening gravity by 5% in the WebGPU engine. Each was
+caught by at least one test.
+
+## Experiments
+
+Longer accuracy studies that print numbers or save pictures instead of passing or failing:
+
+```
+npm run experiment -- wave-period NX=256 T=8   # wave period vs theory; try NX=64, 128, 256 to see it converge
+npm run experiment -- sloshing ROLL=2 T=20     # pictures of a forced run in experiments/out/
+```
+
+Add `--engine webgpu` to run one on the WebGPU solver.
+
+Results so far: the wave period converges to within 0.2% of theory as the grid is refined (with
+reduced viscosity), the drop's pressure jump is within 0.3% of σ/R, spurious currents fall to about
+1e-5 m/s, and each liquid's volume drifts by less than 1e-6 over long violent runs.

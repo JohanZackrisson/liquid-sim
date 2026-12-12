@@ -1,0 +1,56 @@
+/* Page styles (global). The simulation itself is drawn by the solvers on the canvas. */
+/* --oil is the accent colour of the controls */
+:root{color-scheme:dark;--bg:#071019;--panel:#0d1a26;--line:#1d3245;--ink:#e6eef5;--mute:#8ea3b5;--oil:#f2b33d;--acc:#ff6a3d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;line-height:1.05;margin:0}
+h1{font-size:clamp(26px,4vw,40px)}
+h2{font-size:22px;margin-bottom:10px}
+header{max-width:1240px;margin:0 auto;padding:20px 16px 10px;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:end;justify-content:space-between}
+header p{margin:0;color:var(--mute);max-width:640px}
+main{max-width:1240px;margin:0 auto;padding:0 16px 32px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+#stage{position:relative;background:#04090f;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+canvas{display:block;width:100%;aspect-ratio:3/1}
+#hud{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 14px;border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+#hud b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+/* full screen: the Fullscreen API where available ... */
+#fs{position:absolute;top:10px;right:10px;min-height:36px;padding:4px 12px;font-size:14px;background:#0d1a26cc;opacity:.85}
+#fs:hover{opacity:1}
+#stage:fullscreen{border:0;border-radius:0;background:#04090f;display:flex}
+#stage:fullscreen canvas{width:100vw;height:100vh;aspect-ratio:auto}
+#stage:fullscreen #hud{display:none}
+#stage:fullscreen #fs{opacity:0;transition:opacity .3s}
+#stage:fullscreen:hover #fs{opacity:.7}
+/* ... or, where it is missing (iPhone Safari) or blocked, fill the browser window */
+#stage.pfs{position:fixed;inset:0;z-index:1000;margin:0;border:0;border-radius:0;background:#04090f;display:flex;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#stage.pfs canvas{width:100%;height:100%;aspect-ratio:auto}
+#stage.pfs #hud{display:none}
+#stage.pfs #fs{top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));opacity:.6}
+body.pfs-on{overflow:hidden}
+#stage .error{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;background:#04090fee}
+aside{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:14px}
+fieldset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:10px}
+legend{font-family:"Space Grotesk",sans-serif;font-weight:700;margin-bottom:6px;font-size:15px}
+label{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:14px;color:var(--mute)}
+label output{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--oil);height:26px}
+select,button{font:inherit;font-size:15px;color:var(--ink);background:#132536;border:1px solid var(--line);border-radius:8px;min-height:40px;padding:6px 10px}
+button{cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--oil);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.row>*{flex:1 1 auto}
+#play{background:var(--oil);color:#1a1200;border-color:var(--oil);font-weight:600}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{flex:1;border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed=true]{background:#1f3a52;color:var(--oil)}
+.note{font-size:13px;color:var(--mute);margin:0}
+#res b{color:var(--acc)}
+.profile{white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace;color:#c3d1dd;margin:0}
+section.info{max-width:1240px;margin:0 auto;padding:8px 16px 48px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+.card{border-top:3px solid var(--line);padding-top:12px}
+.card p,.card li{color:#c3d1dd;font-size:15px}
+.card ul{padding-left:18px;margin:0}
+.big{font-family:"Space Grotesk",sans-serif;font-size:30px;color:var(--oil)}
+.vals{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:8px 0 0}
+.vals div{background:var(--panel);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--mute)}
