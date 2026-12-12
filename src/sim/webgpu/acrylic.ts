@@ -1,7 +1,7 @@
 // WGSL and pipelines for the "acrylic" look on WebGPU (see ../acrylic.ts for the method; the GLSL
 // twin is ../webgl/acrylic.ts). Fields are storage buffers, row-major (x + y * width).
 
-import { ACRYLIC, lightGridSize } from '../acrylic';
+import { ACRYLIC, floorLevel, lightGridSize } from '../acrylic';
 import type { RenderView } from '../types';
 
 const WG = 8;
@@ -177,7 +177,7 @@ struct View {
   scale: f32, X: f32, th: f32, wall: f32,
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, lw: i32, lh: i32,
-  shafts: f32, scatter: f32, bgMode: i32, _pad: i32,
+  shafts: f32, scatter: f32, bgMode: i32, floorY: f32,
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> F: array<f32>;
@@ -210,7 +210,22 @@ fn backdrop(w: vec2f, yv: f32) -> vec3f {
   let b = vec2f(c * d.x + s * d.y, -s * d.x + c * d.y) + view.pivot;
   let L = view.L; let Hs = view.Hs; let wall = view.wall; let h = L / f32(view.nx);
   let dark = view.bgMode == 1;
-  let bg = backdrop(w, fc.y / view.res.y);
+  var bg = backdrop(w, fc.y / view.res.y);
+  if (w.y < view.floorY) {
+    let dd = view.floorY - w.y;
+    var fl = bg * select(0.80, 0.55, dark);
+    let q = vec2f(c * (w.x - view.X) + s * view.floorY, -s * (w.x - view.X) + c * view.floorY) + view.pivot;
+    let xb = q.x - q.y / c * s;
+    if (xb > 0.0 && xb < L) {
+      let sp = 0.25 * dd; let yb = 1.5 * h;
+      var Lb = vec3f(0.0); var ws = 0.0;
+      for (var k = -3; k <= 3; k++) { let wk = exp(-f32(k * k) / 4.0); Lb += wk * lightAt(vec2f(xb + f32(k) * sp, yb)); ws += wk; }
+      Lb /= ws;
+      let edge = smoothstep(0.0, 0.01 * L, xb) * smoothstep(0.0, 0.01 * L, L - xb);
+      fl += Lb * vec3f(0.15, 0.62, 1.0) * select(0.45, 0.55, dark) * exp(-dd / (0.05 * L)) * edge;
+    }
+    bg = mix(bg, fl, smoothstep(0.0, 1.5 * px, dd));
+  }
   // computed for every pixel so that fwidth sees uniform control flow
   let f = Fb(b);
   let fw = max(fwidth(f), 1e-4);
@@ -235,9 +250,6 @@ fn backdrop(w: vec2f, yv: f32) -> vec3f {
       col *= 1.0 - 0.18 * exp(-(dist + 1.2) * (dist + 1.2) / 0.8);
       col += vec3f(0.10 * exp(-(Hs - b.y) / (1.5 * px)) + 0.06 * exp(-b.y / (1.5 * px)));
     }
-  } else if (!dark) {
-    let under = -b.y - wall;
-    if (under > 0.0 && b.x > -wall && b.x < L + wall) { col *= 1.0 - 0.18 * exp(-under / (0.03 * L)); }
   }
   col = col / (1.0 + 0.15 * col);
   return vec4f(pow(clamp(col, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 1.15)), 1.0);
@@ -314,7 +326,7 @@ export class AcrylicRenderer {
   }
 
   /** Record the lighting passes and the drawing into one command buffer and submit it. */
-  draw(target: GPUTextureView, o: RenderView, g: { L: number; Hs: number; h: number; pivotY: number; time: number }): void {
+  draw(target: GPUTextureView, o: RenderView, g: { L: number; Hs: number; h: number; pivotY: number; time: number; tilt: number }): void {
     if (!this.groups) return;
     const dev = this.dev, dark = o.look === 'acrylic-dark';
     dev.queue.writeBuffer(this.acUniform!, 0, pack([
@@ -327,7 +339,7 @@ export class AcrylicRenderer {
       f(o.view[2]), f(o.X), f(o.th), f(Math.max(ACRYLIC.wall * g.L, 3 * o.view[2])),
       f(g.L), f(g.Hs), f(g.L / 2), f(g.pivotY * g.Hs),
       this.nx, this.ny, this.lw, this.lh,
-      f((o.shafts ?? 0.2) * (dark ? 2 : 1)), f(dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light), dark ? 1 : 0, 0]));
+      f((o.shafts ?? 0.2) * (dark ? 2 : 1)), f(dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light), dark ? 1 : 0, f(floorLevel(g.L, g.Hs, g.pivotY, g.tilt, o.view[2]))]));
     const enc = dev.createCommandEncoder();
     const cp = enc.beginComputePass();
     const run = (pipe: GPUComputePipeline, group: GPUBindGroup, x: number, y = 1) => {

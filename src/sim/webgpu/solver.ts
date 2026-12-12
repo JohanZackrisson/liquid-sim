@@ -472,7 +472,7 @@ export class WebGPUSim implements Solver {
     if (!this.context || !this.renderPipeline) return;
     const p = this.p;
     if (o.look && o.look !== 'classic' && o.mode === 0 && this.acrylic) {
-      this.acrylic.draw(this.context.getCurrentTexture().createView(), o, { L: p.L, Hs: this.Hs, h: this.h, pivotY: p.pivotY, time: this.time });
+      this.acrylic.draw(this.context.getCurrentTexture().createView(), o, { L: p.L, Hs: this.Hs, h: this.h, pivotY: p.pivotY, time: this.time, tilt: p.rollAmp });
       return;
     }
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([

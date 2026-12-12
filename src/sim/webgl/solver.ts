@@ -20,7 +20,7 @@ import {
 } from '../physics';
 import type { Field, FieldName, ProfileResult, RenderView, SimStats, Solver } from '../types';
 import { GLKernels, type Texture } from './kernels';
-import { ACRYLIC, lightGridSize } from '../acrylic';
+import { ACRYLIC, floorLevel, lightGridSize } from '../acrylic';
 
 interface Level extends LevelSize {
   phi: [Texture, Texture];   // pressure correction, ping-pong
@@ -327,6 +327,7 @@ export class WebGLSim implements Solver {
       tF: this.F[0], tLight: A.soft, N, h, L: p.L, Hs: this.Hs, res: o.res, lres: sres, view: [...o.view, 0],
       X: o.X, th: o.th, pivot: [p.L / 2, p.pivotY * this.Hs], wall: Math.max(ACRYLIC.wall * p.L, 3 * o.view[2]),
       shafts: (o.shafts ?? 0.2) * (dark ? 2 : 1), scatter: dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light, bgMode: dark ? 1 : 0,
+      floorY: floorLevel(p.L, this.Hs, p.pivotY, p.rollAmp, o.view[2]),
     });
   }
 

@@ -162,9 +162,11 @@ function draw(s: Solver): void {
   const margin = 0.04 * p.L, maxRoll = p.rollAmp * Math.PI / 180;
   const halfW = p.L / 2 * Math.cos(maxRoll) + s.Hs / 2 * Math.sin(maxRoll) + Math.abs(p.swayAmp) + margin;
   const halfH = s.Hs / 2 * Math.cos(maxRoll) + p.L / 2 * Math.sin(maxRoll) + margin;
-  const scale = Math.max(2 * halfW / canvas.width, 2 * halfH / canvas.height);   // metres per pixel
+  // the acrylic looks draw a floor under the tank: leave room for it below
+  const floor = settings.look !== 'classic' && settings.view === 0 ? 0.06 * p.L : 0;
+  const scale = Math.max(2 * halfW / canvas.width, (2 * halfH + floor) / canvas.height);   // metres per pixel
   s.render({
-    res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2, scale],
+    res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2 - floor / 2, scale],
     X: m.X, th: m.th, mode: settings.view, wall: Math.max(3 * scale, 0.008 * p.L),
     look: settings.look, shafts: settings.shafts,
   });

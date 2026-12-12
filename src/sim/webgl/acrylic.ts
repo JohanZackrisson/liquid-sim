@@ -154,7 +154,7 @@ void main(){
 const acShade = HEAD + `
 uniform sampler2D tF, tLight; uniform ivec2 N; uniform float h, L, Hs;
 uniform vec2 res, lres; uniform vec4 view; uniform float X, th; uniform vec2 pivot;
-uniform float wall, shafts, scatter; uniform int bgMode;
+uniform float wall, shafts, scatter, floorY; uniform int bgMode;
 out vec4 o;
 float F(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tF,c,0).r; }
 float Fb(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
@@ -174,8 +174,24 @@ void main(){
   vec2 w = view.xy + gl_FragCoord.xy*view.z, d = w - vec2(X, 0.0);
   float c = cos(th), s = sin(th), px = view.z;
   vec2 b = vec2(c*d.x + s*d.y, -s*d.x + c*d.y) + pivot;   // tank coordinates
-  vec3 bg = backdrop(w), col = bg;
+  vec3 bg = backdrop(w);
   bool dark = bgMode == 1;
+  if (w.y < floorY) {   // a flat floor below the tank, lit by the lamp light that came out through its base
+    float dd = floorY - w.y;                              // distance towards the viewer (foreshortened)
+    vec3 fl = bg*(dark ? 0.55 : 0.80);
+    vec2 q = vec2(c*(w.x - X) + s*floorY, -s*(w.x - X) + c*floorY) + pivot;
+    float xb = q.x - q.y/c*s;                             // the point of the base straight above
+    if (xb > 0.0 && xb < L) {
+      float sp = 0.25*dd;                                 // the light spreads as it travels
+      vec3 Lb = vec3(0.0); float ws = 0.0;
+      for (int k = -3; k <= 3; k++) { float wk = exp(-float(k*k)/4.0); Lb += wk*light(vec2(xb + float(k)*sp, 1.5*h)); ws += wk; }
+      Lb /= ws;
+      float edge = smoothstep(0.0, 0.01*L, xb)*smoothstep(0.0, 0.01*L, L - xb);
+      fl += Lb*vec3(0.15,0.62,1.0)*(dark ? 0.55 : 0.45)*exp(-dd/(0.05*L))*edge;
+    }
+    bg = mix(bg, fl, smoothstep(0.0, 1.5*px, dd));
+  }
+  vec3 col = bg;
   if (b.x > -wall && b.x < L + wall && b.y > -wall && b.y < Hs + wall) {
     if (b.y < 0.0 || b.y > Hs || b.x < 0.0 || b.x > L) {   // clear acrylic walls with bright edges
       float t = max(max(-b.y, b.y - Hs), max(-b.x, b.x - L));
@@ -199,9 +215,6 @@ void main(){
       // light caught by the inner top and bottom edges of the acrylic
       col += vec3(0.10*exp(-(Hs - b.y)/(1.5*px)) + 0.06*exp(-b.y/(1.5*px)));
     }
-  } else if (!dark) {                              // soft contact shadow under the block
-    float under = -b.y - wall;
-    if (under > 0.0 && b.x > -wall && b.x < L + wall) col *= 1.0 - 0.18*exp(-under/(0.03*L));
   }
   col = col/(1.0 + 0.15*col);
   o = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0/1.15)), 1);

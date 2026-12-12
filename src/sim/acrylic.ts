@@ -36,3 +36,12 @@ export function lightGridSize(nx: number, ny: number): [number, number] {
   const s = nx <= 256 ? 2 : 1;
   return [nx * s, ny * s];
 }
+
+/**
+ * Height (lab frame, origin at the pivot) of the floor drawn under the tank: just below the lowest
+ * point the base reaches at the largest tilt (degrees), so the rocking tank never touches it.
+ */
+export function floorLevel(L: number, Hs: number, pivotY: number, tiltDeg: number, metresPerPixel: number): number {
+  const r = Math.abs(tiltDeg) * Math.PI / 180;
+  return -(pivotY * Hs * Math.cos(r) + L / 2 * Math.sin(r)) - Math.max(ACRYLIC.wall * L, 3 * metresPerPixel) - 0.012 * L;
+}

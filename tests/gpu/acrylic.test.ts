@@ -64,7 +64,7 @@ it.skipIf(!engines.every(e => e.available))('WebGL2 and WebGPU draw the same acr
     const r = new AcrylicRenderer(dev, 'rgba8unorm');
     r.attach(gpu.F[0], gpu.nx, gpu.ny);
     const tex = dev.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-    r.draw(tex.createView(), view(look), { L: gpu.p.L, Hs: gpu.Hs, h: gpu.h, pivotY: gpu.p.pivotY, time: 0 });
+    r.draw(tex.createView(), view(look), { L: gpu.p.L, Hs: gpu.Hs, h: gpu.h, pivotY: gpu.p.pivotY, time: 0, tilt: gpu.p.rollAmp });
     const rb = dev.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const enc = dev.createCommandEncoder();
     enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: W * 4 }, [W, H]);
