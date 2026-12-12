@@ -1,6 +1,7 @@
 // What the page needs from a solver; implemented by WebGLSim and WebGPUSim.
 
 import type { SimParams, TankMotion } from './physics';
+import type { Look } from './acrylic';
 
 /** Totals over the whole tank, in cell units: vol1 = water cells now, vol0 = at the start. */
 export interface SimStats {
@@ -26,6 +27,10 @@ export interface RenderView {
   mode: ViewMode;
   /** drawn wall thickness (m) */
   wall: number;
+  /** how the liquids are drawn (default 'classic'); the overlays always use the classic look */
+  look?: Look;
+  /** strength of the light shafts in the acrylic look, 0–1 */
+  shafts?: number;
 }
 
 export type FieldName = 'F' | 'U' | 'V' | 'P' | 'K';

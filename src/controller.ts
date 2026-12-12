@@ -3,7 +3,7 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { WebGLSim, WebGPUSim, interfacialOmega, type Solver, type SimParams, type ViewMode } from './sim';
+import { WebGLSim, WebGPUSim, interfacialOmega, type Solver, type SimParams, type ViewMode, type Look } from './sim';
 
 export type Motion = 'sway' | 'roll';
 export type PresetName = 'mix' | 'violent' | 'sway' | 'gentle' | 'tilt';
@@ -27,6 +27,8 @@ export const settings = reactive({
   L: 1.0, H: 0.25, nx: 512,
   initTilt: 0,
   view: 0 as ViewMode,
+  look: 'classic' as Look,
+  shafts: 0.2,
   speed: 1,
   running: true,
 });
@@ -164,6 +166,7 @@ function draw(s: Solver): void {
   s.render({
     res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2, scale],
     X: m.X, th: m.th, mode: settings.view, wall: Math.max(3 * scale, 0.008 * p.L),
+    look: settings.look, shafts: settings.shafts,
   });
 }
 

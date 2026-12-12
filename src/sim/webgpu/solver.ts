@@ -12,6 +12,7 @@ import {
 } from '../physics';
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimStats, Solver } from '../types';
 import { KERNELS, RENDER_WGSL, STRUCTS, WORKGROUP, declareBindings } from './kernels';
+import { AcrylicRenderer } from './acrylic';
 
 interface Level extends LevelSize {
   phi: GPUBuffer; rhs: GPUBuffer; bx: GPUBuffer; by: GPUBuffer;
@@ -90,6 +91,7 @@ export class WebGPUSim implements Solver {
   private renderPipeline: GPURenderPipeline | null = null;
   private viewUniform: GPUBuffer | null = null;
   private renderBindGroup: GPUBindGroup | null = null;
+  private acrylic: AcrylicRenderer | null = null;
 
   /** Creates the device, and configures the canvas for drawing if one is given. */
   static async create(opts: Partial<SimParams> = {}, canvas: HTMLCanvasElement | null = null): Promise<WebGPUSim> {
@@ -456,6 +458,8 @@ export class WebGPUSim implements Solver {
         primitive: { topology: 'triangle-list' },
       });
     }
+    this.acrylic ??= new AcrylicRenderer(this.dev, this.format);
+    this.acrylic.attach(this.F[0], this.nx, this.ny);
     this.viewUniform = this.buffer(16, UNIFORM());
     this.renderBindGroup = this.dev.createBindGroup({
       layout: this.renderPipeline.getBindGroupLayout(0),
@@ -467,6 +471,10 @@ export class WebGPUSim implements Solver {
   render(o: RenderView): void {
     if (!this.context || !this.renderPipeline) return;
     const p = this.p;
+    if (o.look && o.look !== 'classic' && o.mode === 0 && this.acrylic) {
+      this.acrylic.draw(this.context.getCurrentTexture().createView(), o, { L: p.L, Hs: this.Hs, h: this.h, pivotY: p.pivotY, time: this.time });
+      return;
+    }
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(o.X), f(o.th), f(o.wall),
       f(p.L), f(this.Hs), f(p.L / 2), f(p.pivotY * this.Hs), this.nx, this.ny, o.mode, 0]));

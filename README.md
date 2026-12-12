@@ -47,6 +47,8 @@ src/
     webgl/solver.ts         WebGLSim: one time step, multigrid, statistics, drawing
     webgpu/kernels.ts       WGSL kernels and the drawing shader
     webgpu/solver.ts        WebGPUSim: the same solver on compute shaders
+    acrylic.ts              settings of the ray-traced "acrylic" look
+    webgl/acrylic.ts        its GLSL passes;  webgpu/acrylic.ts  its WGSL passes and pipelines
 tests/
   unit/                     tests of the physics helpers (Node)
   gpu/                      tests of both solvers (headless Chrome)
@@ -66,6 +68,15 @@ of sway and roll: Euler, centrifugal and Coriolis), on a staggered (MAC) grid:
 - **Momentum:** SSP-RK2, 3rd-order upwind advection, variable-viscosity stress, no-slip walls.
 - **Pressure:** variable-density projection solved by geometric multigrid (red-black Gauss–Seidel,
   direct solve of the coarsest level).
+
+**Rendering.** Besides the classic flat colours, the *Acrylic* looks draw a clear acrylic block
+with translucent dyed water and clear oil, lit by a small lamp above the tank. Every frame a
+light pass traces 32 rays per light texel back towards the lamp: each ray refracts at the
+oil/water boundary (Snell's law with Fresnel loss and total internal reflection; the index
+difference is exaggerated 3.5× because the real one makes a very weak lens), is absorbed by the
+dye, and leaves through the lid. Where the waves bend many rays onto the lamp the light is focused
+into caustics; drops and overhangs cast shadows. Fine capillary ripples the grid cannot resolve are
+added to the boundary normal in this pass only. See `src/sim/acrylic.ts`.
 
 Both engines do the same arithmetic in the same order. Units are SI. In the code, liquid 1 is
 water and liquid 2 is oil, and `F` is the water fraction of a cell. The header comment of
@@ -93,6 +104,7 @@ machine. Set `HARDWARE_GPU=1` to run them on the graphics card instead.
 | `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
 | `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory (slightly slower, from viscosity) and decays slowly |
 | `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields after 300 steps of violent forcing |
+| `tests/gpu/acrylic.test.ts` | the traced light fades with depth in the dye (within Beer–Lambert) and is bent by a drop; WebGL2 and WebGPU draw the same acrylic picture |
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
 
 The tests were checked against deliberate mistakes: removing the conservative dilation term,

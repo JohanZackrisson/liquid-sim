@@ -1,0 +1,346 @@
+// WGSL and pipelines for the "acrylic" look on WebGPU (see ../acrylic.ts for the method; the GLSL
+// twin is ../webgl/acrylic.ts). Fields are storage buffers, row-major (x + y * width).
+
+import { ACRYLIC, lightGridSize } from '../acrylic';
+import type { RenderView } from '../types';
+
+const WG = 8;
+
+const AC_STRUCT = `
+struct Ac {
+  nx: i32, ny: i32, lw: i32, lh: i32,
+  h: f32, L: f32, Hs: f32, th: f32,
+  time: f32, lampSigma: f32, spread: f32, boost: f32,
+  ripple: f32, rays: i32, soften: f32, _pad: f32,
+};
+`;
+
+const SMOOTH = AC_STRUCT + `
+@group(0) @binding(0) var<uniform> ac: Ac;
+@group(0) @binding(1) var<storage, read> F: array<f32>;
+@group(0) @binding(2) var<storage, read_write> Fs: array<f32>;
+fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)); return F[q.x + q.y * ac.nx]; }
+@compute @workgroup_size(${WG}, ${WG})
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy);
+  if (c.x >= ac.nx || c.y >= ac.ny) { return; }
+  var s = 0.0; var ws = 0.0;
+  for (var j = -2; j <= 2; j++) { for (var i = -2; i <= 2; i++) {
+    let w = exp(-f32(i * i + j * j) / 2.0);
+    s += w * Fat(c + vec2i(i, j)); ws += w;
+  } }
+  Fs[c.x + c.y * ac.nx] = s / ws;
+}`;
+
+const COLUMNS = AC_STRUCT + `
+@group(0) @binding(0) var<uniform> ac: Ac;
+@group(0) @binding(1) var<storage, read> Fs: array<f32>;
+@group(0) @binding(2) var<storage, read_write> band: array<vec2f>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i0 = i32(id.x);
+  if (i0 >= ac.nx) { return; }
+  var lo = 1e9; var hi = -1e9;
+  for (var di = -6; di <= 6; di++) {
+    let i = clamp(i0 + di, 0, ac.nx - 1);
+    for (var j = 0; j < ac.ny; j++) {
+      let f = Fs[i + j * ac.nx];
+      let y = (f32(j) + 0.5) * ac.h;
+      if (f < 0.98) { lo = min(lo, y - 2.0 * ac.h); }
+      if (f > 0.02) { hi = max(hi, y + 2.0 * ac.h); }
+    }
+  }
+  band[i0] = vec2f(lo, hi);
+}`;
+
+const LIGHT = AC_STRUCT + `
+@group(0) @binding(0) var<uniform> ac: Ac;
+@group(0) @binding(1) var<storage, read> Fs: array<f32>;
+@group(0) @binding(2) var<storage, read> band: array<vec2f>;
+@group(0) @binding(3) var<storage, read_write> lightOut: array<vec4f>;
+const N_WATER = 1.333;
+const ABSORB = vec3f(40.0, 12.0, 6.0);
+fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)); return Fs[q.x + q.y * ac.nx]; }
+fn Fb(p: vec2f) -> f32 {
+  let q = p / ac.h - 0.5; let i = vec2i(floor(q)); let f = q - vec2f(i);
+  return mix(mix(Fat(i), Fat(i + vec2i(1, 0)), f.x), mix(Fat(i + vec2i(0, 1)), Fat(i + vec2i(1, 1)), f.x), f.y);
+}
+fn gradF(p: vec2f) -> vec2f { let h = ac.h; return vec2f(Fb(p + vec2f(h, 0.0)) - Fb(p - vec2f(h, 0.0)), Fb(p + vec2f(0.0, h)) - Fb(p - vec2f(0.0, h))); }
+fn bandAt(x: f32) -> vec2f { return band[clamp(i32(x / ac.h), 0, ac.nx - 1)]; }
+fn hash1(n: f32) -> f32 { return fract(sin(n * 127.1) * 43758.5453); }
+fn noise1(x: f32) -> f32 { let i = floor(x); let f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)) * 2.0 - 1.0; }
+fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453); }
+fn lamp(dir: vec2f) -> f32 { let a = atan2(dir.x, dir.y); return exp(-a * a / (2.0 * ac.lampSigma * ac.lampSigma)); }
+
+fn trace(p0: vec2f, d0: vec2f) -> vec3f {
+  let nOil = N_WATER + ac.boost * (1.47 - N_WATER);
+  let h = ac.h; let L = ac.L; let Hs = ac.Hs;
+  var d = d0;
+  var p = p0 + d * h * hash2(p0 + d0);
+  var water = Fb(p) > 0.5;
+  var inWater = 0.0; var T = 1.0;
+  for (var it = 0; it < 400; it++) {
+    let bd = bandAt(p.x);
+    if (!water && p.y > bd.y && d.y > 0.0) {
+      p += d * ((Hs - 1e-6 - p.y) / d.y);
+      if (p.x <= 0.0 || p.x >= L) { return vec3f(0.0); }
+    } else if (water && p.y < bd.x - h && d.y > 0.0) {
+      let s = (bd.x - p.y) / d.y;
+      let q = p + d * s;
+      if (q.x <= 0.0 || q.x >= L) { return vec3f(0.0); }
+      inWater += s; p = q;
+    }
+    let f0 = Fb(p);
+    let ds = select(0.5 * h, 1.5 * h, abs(f0 - 0.5) > 0.49);
+    let q = p + d * ds;
+    if (q.y >= Hs) {
+      if (water) { inWater += (Hs - p.y) / max(d.y, 1e-3); }
+      let sx = select(nOil, N_WATER, water) * d.x;
+      if (abs(sx) >= 1.0) { return vec3f(0.0); }
+      let air = vec2f(sx, sqrt(1.0 - sx * sx));
+      let c = cos(ac.th); let s = sin(ac.th);
+      return T * exp(-ABSORB * inWater) * lamp(vec2f(c * air.x - s * air.y, s * air.x + c * air.y));
+    }
+    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0) { return vec3f(0.0); }
+    let f1 = Fb(q);
+    if (water) { inWater += ds; }
+    if ((f0 - 0.5) * (f1 - 0.5) < 0.0) {
+      let x = p + d * ds * (0.5 - f0) / (f1 - f0);
+      let g = gradF(x);
+      if (dot(g, g) > 1e-12) {
+        var nrm = normalize(g);
+        let tng = vec2f(-nrm.y, nrm.x);
+        let t = ac.time;
+        let rp = noise1(x.x * 90.0 + t * 1.3) * 0.55 + noise1(x.x * 210.0 - t * 2.1 + 17.0) * 0.3
+               + noise1(x.x * 470.0 + t * 3.7 + 41.0) * 0.15;
+        nrm = normalize(nrm + tng * ac.ripple * rp);
+        let toWater = f1 > f0;
+        let n1 = select(N_WATER, nOil, toWater); let n2 = select(nOil, N_WATER, toWater);
+        let nn = select(-nrm, nrm, dot(d, nrm) < 0.0);
+        let r = refract(d, nn, n1 / n2);
+        var R0 = (n1 - n2) / (n1 + n2); R0 *= R0;
+        let Rf = R0 + (1.0 - R0) * pow(max(1.0 + dot(d, nn), 0.0), 5.0);
+        if (dot(r, r) < 1e-6) { d = reflect(d, nn); }
+        else { d = normalize(r); T *= 1.0 - Rf; water = toWater; }
+        p = x + d * 1e-4;
+        continue;
+      }
+      water = f1 > 0.5;
+    }
+    p = q;
+  }
+  return vec3f(0.0);
+}
+
+@compute @workgroup_size(${WG}, ${WG})
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy);
+  if (c.x >= ac.lw || c.y >= ac.lh) { return; }
+  let p = (vec2f(c) + 0.5) / vec2f(f32(ac.lw), f32(ac.lh)) * vec2f(ac.L, ac.Hs);
+  let cs = cos(ac.th); let sn = sin(ac.th); let jit = hash2(p * 7.31);
+  var acc = vec3f(0.0);
+  for (var k = 0; k < ac.rays; k++) {
+    let a = ac.spread * ((f32(k) + jit) / f32(ac.rays) * 2.0 - 1.0);
+    acc += trace(p, vec2f(cs * sin(a) + sn * cos(a), -sn * sin(a) + cs * cos(a)));
+  }
+  lightOut[c.x + c.y * ac.lw] = vec4f(acc / f32(ac.rays) * (2.0 * ac.spread) / (2.5066 * ac.lampSigma) * 1.4, 1.0);
+}`;
+
+const SOFTEN = AC_STRUCT + `
+struct Dir { x: i32, y: i32, _a: i32, _b: i32 };
+@group(0) @binding(0) var<uniform> ac: Ac;
+@group(0) @binding(1) var<uniform> dir: Dir;
+@group(0) @binding(2) var<storage, read> src: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> dst: array<vec4f>;
+@compute @workgroup_size(${WG}, ${WG})
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy);
+  if (c.x >= ac.lw || c.y >= ac.lh) { return; }
+  var s = vec4f(0.0); var ws = 0.0;
+  for (var i = -3; i <= 3; i++) {
+    let w = exp(-f32(i * i) / (2.0 * ac.soften * ac.soften));
+    let q = clamp(c + vec2i(dir.x, dir.y) * i, vec2i(0), vec2i(ac.lw - 1, ac.lh - 1));
+    s += w * src[q.x + q.y * ac.lw]; ws += w;
+  }
+  dst[c.x + c.y * ac.lw] = s / ws;
+}`;
+
+const SHADE = `
+struct View {
+  res: vec2f, origin: vec2f,
+  scale: f32, X: f32, th: f32, wall: f32,
+  L: f32, Hs: f32, pivot: vec2f,
+  nx: i32, ny: i32, lw: i32, lh: i32,
+  shafts: f32, scatter: f32, bgMode: i32, _pad: i32,
+};
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> F: array<f32>;
+@group(0) @binding(2) var<storage, read> lightIn: array<vec4f>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }
+fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return F[q.x + q.y * view.nx]; }
+fn Fb(p: vec2f) -> f32 {
+  let h = view.L / f32(view.nx);
+  let q = p / h - 0.5; let i = vec2i(floor(q)); let f = q - vec2f(i);
+  return mix(mix(Fat(i), Fat(i + vec2i(1, 0)), f.x), mix(Fat(i + vec2i(0, 1)), Fat(i + vec2i(1, 1)), f.x), f.y);
+}
+fn Lt(c: vec2i) -> vec3f { let q = clamp(c, vec2i(0), vec2i(view.lw - 1, view.lh - 1)); return lightIn[q.x + q.y * view.lw].rgb; }
+fn lightAt(p: vec2f) -> vec3f {
+  let q = p / vec2f(view.L, view.Hs) * vec2f(f32(view.lw), f32(view.lh)) - 0.5; let i = vec2i(floor(q)); let f = q - vec2f(i);
+  return mix(mix(Lt(i), Lt(i + vec2i(1, 0)), f.x), mix(Lt(i + vec2i(0, 1)), Lt(i + vec2i(1, 1)), f.x), f.y);
+}
+fn backdrop(w: vec2f, yv: f32) -> vec3f {
+  if (view.bgMode == 0) {
+    let e = w / vec2f(1.0, 0.5) / max(view.L, 0.2);
+    return mix(vec3f(0.46, 0.47, 0.46), vec3f(0.62, 0.63, 0.62), yv) * (1.0 - 0.25 * dot(e, e));
+  }
+  return mix(vec3f(0.018, 0.035, 0.06), vec3f(0.03, 0.06, 0.09), yv);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let fc = vec2f(pos.x, view.res.y - pos.y);
+  let w = view.origin + fc * view.scale;
+  let d = w - vec2f(view.X, 0.0);
+  let c = cos(view.th); let s = sin(view.th); let px = view.scale;
+  let b = vec2f(c * d.x + s * d.y, -s * d.x + c * d.y) + view.pivot;
+  let L = view.L; let Hs = view.Hs; let wall = view.wall; let h = L / f32(view.nx);
+  let dark = view.bgMode == 1;
+  let bg = backdrop(w, fc.y / view.res.y);
+  // computed for every pixel so that fwidth sees uniform control flow
+  let f = Fb(b);
+  let fw = max(fwidth(f), 1e-4);
+  var col = bg;
+  if (b.x > -wall && b.x < L + wall && b.y > -wall && b.y < Hs + wall) {
+    if (b.y < 0.0 || b.y > Hs || b.x < 0.0 || b.x > L) {
+      let t = max(max(-b.y, b.y - Hs), max(-b.x, b.x - L));
+      col = bg * 0.94 + vec3f(0.9, 0.95, 1.0) * (0.35 * exp(-(wall - t) / px) + 0.2 * exp(-t / px)) * select(1.0, 0.5, dark);
+      if (b.y < 0.0 && b.x > 0.0 && b.x < L) { col = mix(col, col * vec3f(0.35, 0.75, 1.0), 0.5); }
+    } else {
+      let a = smoothstep(-0.9, 0.9, (f - 0.5) / fw);
+      let I = lightAt(b);
+      let Tw = vec3f(0.16, 0.60, 0.95) * (0.95 + 0.08 * b.y / Hs);
+      var water = bg * Tw * mix(vec3f(1.0), I, view.shafts) + I * vec3f(0.06, 0.32, 0.75) * view.scatter;
+      if (!dark) { water += vec3f(0.01, 0.05, 0.10); }
+      let oil = bg * vec3f(0.985, 0.985, 0.975);
+      col = mix(oil, water, a);
+      let dist = (f - 0.5) / fw; let e = 1.5 * h;
+      let g = vec2f(Fb(b + vec2f(e, 0.0)) - Fb(b - vec2f(e, 0.0)), Fb(b + vec2f(0.0, e)) - Fb(b - vec2f(0.0, e)));
+      let up = g.y / max(length(g), 1e-6);
+      col += vec3f(0.75, 0.92, 1.0) * exp(-(dist - 1.0) * (dist - 1.0) / 0.9) * (0.45 + 0.35 * up) * select(0.8, 0.6, dark);
+      col *= 1.0 - 0.18 * exp(-(dist + 1.2) * (dist + 1.2) / 0.8);
+      let u = (b.x - 0.6 * b.y) / L;
+      col += vec3f(smoothstep(0.08, 0.0, abs(u - 0.2)) * 0.04 + smoothstep(0.01, 0.0, abs(u - 0.27)) * 0.05);
+      col += vec3f(0.10 * exp(-(Hs - b.y) / (1.5 * px)) + 0.06 * exp(-b.y / (1.5 * px)));
+    }
+  } else if (!dark) {
+    let under = -b.y - wall;
+    if (under > 0.0 && b.x > -wall && b.x < L + wall) { col *= 1.0 - 0.18 * exp(-under / (0.03 * L)); }
+  }
+  col = col / (1.0 + 0.15 * col);
+  return vec4f(pow(clamp(col, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 1.15)), 1.0);
+}`;
+
+const f = (x: number) => ({ float: x });
+function pack(values: (number | { float: number })[]): ArrayBuffer {
+  const buf = new ArrayBuffer(Math.ceil(values.length / 4) * 16);
+  const ints = new Int32Array(buf), floats = new Float32Array(buf);
+  values.forEach((v, i) => { if (typeof v === 'number') ints[i] = v; else floats[i] = v.float; });
+  return buf;
+}
+
+/** Pipelines are made once per device; buffers and bind groups once per grid (see attach). */
+export class AcrylicRenderer {
+  private readonly dev: GPUDevice;
+  private readonly pipes: Record<'smooth' | 'columns' | 'light' | 'soften', GPUComputePipeline>;
+  private readonly shade: GPURenderPipeline;
+  private buffers: GPUBuffer[] = [];
+  private groups: { smooth: GPUBindGroup; columns: GPUBindGroup; light: GPUBindGroup; softX: GPUBindGroup; softY: GPUBindGroup; shade: GPUBindGroup } | null = null;
+  private acUniform: GPUBuffer | null = null;
+  private viewUniform: GPUBuffer | null = null;
+  private nx = 0; private ny = 0; private lw = 0; private lh = 0;
+
+  constructor(dev: GPUDevice, format: GPUTextureFormat) {
+    this.dev = dev;
+    const compute = (code: string, label: string) => {
+      const module = dev.createShaderModule({ code, label });
+      module.getCompilationInfo().then(info => {
+        for (const m of info.messages) if (m.type === 'error') console.error(label, m.lineNum, m.message);
+      });
+      return dev.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' }, label });
+    };
+    this.pipes = { smooth: compute(SMOOTH, 'acSmooth'), columns: compute(COLUMNS, 'acColumns'), light: compute(LIGHT, 'acLight'), soften: compute(SOFTEN, 'acSoften') };
+    const module = dev.createShaderModule({ code: SHADE, label: 'acShade' });
+    this.shade = dev.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+
+  /** (Re)build the buffers for a grid; F is the solver's current volume-fraction buffer. */
+  attach(F: GPUBuffer, nx: number, ny: number): void {
+    this.destroy();
+    const dev = this.dev, S = GPUBufferUsage.STORAGE, U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
+    const [lw, lh] = lightGridSize(nx, ny);
+    Object.assign(this, { nx, ny, lw, lh });
+    const buf = (bytes: number, usage: number) => { const b = dev.createBuffer({ size: Math.max(16, bytes), usage }); this.buffers.push(b); return b; };
+    const Fs = buf(nx * ny * 4, S), band = buf(nx * 8, S), light = buf(lw * lh * 16, S), tmp = buf(lw * lh * 16, S), soft = buf(lw * lh * 16, S);
+    this.acUniform = buf(64, U);
+    this.viewUniform = buf(80, U);
+    const dirX = buf(16, U), dirY = buf(16, U);
+    dev.queue.writeBuffer(dirX, 0, new Int32Array([1, 0, 0, 0]));
+    dev.queue.writeBuffer(dirY, 0, new Int32Array([0, 1, 0, 0]));
+    const group = (pipe: GPUComputePipeline | GPURenderPipeline, list: GPUBuffer[]) => dev.createBindGroup({
+      layout: pipe.getBindGroupLayout(0), entries: list.map((buffer, binding) => ({ binding, resource: { buffer } })),
+    });
+    const ac = this.acUniform;
+    this.groups = {
+      smooth: group(this.pipes.smooth, [ac, F, Fs]),
+      columns: group(this.pipes.columns, [ac, Fs, band]),
+      light: group(this.pipes.light, [ac, Fs, band, light]),
+      softX: group(this.pipes.soften, [ac, dirX, light, tmp]),
+      softY: group(this.pipes.soften, [ac, dirY, tmp, soft]),
+      shade: group(this.shade, [this.viewUniform, F, soft]),
+    };
+  }
+
+  destroy(): void {
+    for (const b of this.buffers) b.destroy();
+    this.buffers = []; this.groups = null;
+  }
+
+  /** Record the lighting passes and the drawing into one command buffer and submit it. */
+  draw(target: GPUTextureView, o: RenderView, g: { L: number; Hs: number; h: number; pivotY: number; time: number }): void {
+    if (!this.groups) return;
+    const dev = this.dev, dark = o.look === 'acrylic-dark';
+    dev.queue.writeBuffer(this.acUniform!, 0, pack([
+      this.nx, this.ny, this.lw, this.lh,
+      f(g.h), f(g.L), f(g.Hs), f(o.th),
+      f(g.time), f(ACRYLIC.lampSigma), f(ACRYLIC.spread), f(ACRYLIC.refractionBoost),
+      f(ACRYLIC.ripple), ACRYLIC.rays, f(ACRYLIC.soften), f(0)]));
+    dev.queue.writeBuffer(this.viewUniform!, 0, pack([
+      f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]),
+      f(o.view[2]), f(o.X), f(o.th), f(Math.max(ACRYLIC.wall * g.L, 3 * o.view[2])),
+      f(g.L), f(g.Hs), f(g.L / 2), f(g.pivotY * g.Hs),
+      this.nx, this.ny, this.lw, this.lh,
+      f((o.shafts ?? 0.2) * (dark ? 2 : 1)), f(dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light), dark ? 1 : 0, 0]));
+    const enc = dev.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    const run = (pipe: GPUComputePipeline, group: GPUBindGroup, x: number, y = 1) => {
+      cp.setPipeline(pipe); cp.setBindGroup(0, group); cp.dispatchWorkgroups(x, y);
+    };
+    const G = this.groups, wl = Math.ceil(this.lw / WG), hl = Math.ceil(this.lh / WG);
+    run(this.pipes.smooth, G.smooth, Math.ceil(this.nx / WG), Math.ceil(this.ny / WG));
+    run(this.pipes.columns, G.columns, Math.ceil(this.nx / 64));
+    run(this.pipes.light, G.light, wl, hl);
+    run(this.pipes.soften, G.softX, wl, hl);
+    run(this.pipes.soften, G.softY, wl, hl);
+    cp.end();
+    const rp = enc.beginRenderPass({ colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+    rp.setPipeline(this.shade);
+    rp.setBindGroup(0, G.shade);
+    rp.draw(3);
+    rp.end();
+    dev.queue.submit([enc.finish()]);
+  }
+}

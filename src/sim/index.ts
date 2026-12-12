@@ -3,3 +3,4 @@ export * from './physics';
 export * from './types';
 export { WebGLSim } from './webgl/solver';
 export { WebGPUSim } from './webgpu/solver';
+export * from './acrylic';

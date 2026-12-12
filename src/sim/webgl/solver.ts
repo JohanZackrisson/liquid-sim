@@ -20,6 +20,7 @@ import {
 } from '../physics';
 import type { Field, FieldName, ProfileResult, RenderView, SimStats, Solver } from '../types';
 import { GLKernels, type Texture } from './kernels';
+import { ACRYLIC, lightGridSize } from '../acrylic';
 
 interface Level extends LevelSize {
   phi: [Texture, Texture];   // pressure correction, ping-pong
@@ -55,6 +56,8 @@ export class WebGLSim implements Solver {
   flux!: { x: Texture; y: Texture };
   levels: Level[] = [];
   reduction: Texture[] = [];
+  /** textures of the acrylic look, made on first use after each reset */
+  private acrylic: { Fs: Texture; band: Texture; light: Texture; tmp: Texture; soft: Texture } | null = null;
 
   /** speed used for the CFL limit (with a safety margin when it comes from an old reading) */
   private umax = 0;
@@ -108,6 +111,8 @@ export class WebGLSim implements Solver {
     const all = [...this.F, ...this.U, ...this.V, ...this.P, ...this.reduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
     if (this.K) all.push(this.K, this.Kraw, this.flux.x, this.flux.y);
+    if (this.acrylic) all.push(...Object.values(this.acrylic));
+    this.acrylic = null;
     for (const t of all) this.k.deleteTexture(t);
   }
 
@@ -293,9 +298,35 @@ export class WebGLSim implements Solver {
   // ---------- drawing ----------
 
   render(o: RenderView): void {
+    if (o.look && o.look !== 'classic' && o.mode === 0) { this.renderAcrylic(o); return; }
     this.k.run('render', null, {
       tF: this.F[0], tU: this.U[0], tV: this.V[0], N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
       res: o.res, view: [...o.view, 0], X: o.X, th: o.th, pivot: [this.p.L / 2, this.p.pivotY * this.Hs], mode: o.mode, wall: o.wall,
+    });
+  }
+
+  /** The acrylic look: smooth F, find the mixing band, trace the lamp light, soften it, shade. */
+  private renderAcrylic(o: RenderView): void {
+    const k = this.k, N = this.gridSize, h = this.h, p = this.p;
+    const [lw, lh] = lightGridSize(this.nx, this.ny);
+    const A = this.acrylic ??= {
+      Fs: k.texture(this.nx, this.ny), band: k.texture(this.nx, 1, 'RGBA'),
+      light: k.texture(lw, lh, 'RGBA'), tmp: k.texture(lw, lh, 'RGBA'), soft: k.texture(lw, lh, 'RGBA'),
+    };
+    const sres = [lw, lh];
+    k.run('acSmooth', A.Fs, { tF: this.F[0], N });
+    k.run('acColumns', A.band, { tFs: A.Fs, N, h });
+    k.run('acLight', A.light, {
+      tFs: A.Fs, tCols: A.band, N, h, L: p.L, Hs: this.Hs, th: o.th, time: this.time, lres: sres,
+      lampSigma: ACRYLIC.lampSigma, spread: ACRYLIC.spread, boost: ACRYLIC.refractionBoost, ripple: ACRYLIC.ripple, rays: ACRYLIC.rays,
+    });
+    k.run('acSoften', A.tmp, { tSrc: A.light, dir: [1, 0], sres, sigma: ACRYLIC.soften });
+    k.run('acSoften', A.soft, { tSrc: A.tmp, dir: [0, 1], sres, sigma: ACRYLIC.soften });
+    const dark = o.look === 'acrylic-dark';
+    k.run('acShade', null, {
+      tF: this.F[0], tLight: A.soft, N, h, L: p.L, Hs: this.Hs, res: o.res, lres: sres, view: [...o.view, 0],
+      X: o.X, th: o.th, pivot: [p.L / 2, p.pivotY * this.Hs], wall: Math.max(ACRYLIC.wall * p.L, 3 * o.view[2]),
+      shafts: (o.shafts ?? 0.2) * (dark ? 2 : 1), scatter: dark ? ACRYLIC.scatter.dark : ACRYLIC.scatter.light, bgMode: dark ? 1 : 0,
     });
   }
 

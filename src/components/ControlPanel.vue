@@ -5,7 +5,7 @@ import {
   PRESETS, applyPreset, hud, resetFlat, resonantPeriod, runProfile, settings, toggleEngine,
   tuneToResonance, usingWebGLOnly, type Motion, type PresetName,
 } from '../controller';
-import type { ViewMode } from '../sim';
+import type { Look, ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
 
@@ -13,6 +13,9 @@ const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetN
 const motions: { value: Motion; label: string }[] = [{ value: 'sway', label: 'Sway' }, { value: 'roll', label: 'Roll' }];
 const views: { value: ViewMode; label: string }[] = [
   { value: 0, label: 'Liquids' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
+];
+const looks: { value: Look; label: string }[] = [
+  { value: 'classic', label: 'Classic' }, { value: 'acrylic', label: 'Acrylic' }, { value: 'acrylic-dark', label: 'Acrylic, dark' },
 ];
 const resolutions = [
   { value: 256, label: 'Fast (256 cells long)' },
@@ -91,6 +94,8 @@ function copyProfile() {
     <fieldset>
       <legend>View</legend>
       <SegmentedControl v-model="settings.view" :options="views" label="View" />
+      <SegmentedControl v-model="settings.look" :options="looks" label="Look" />
+      <RangeControl v-if="settings.look !== 'classic'" v-model="settings.shafts" label="Light shafts" :min="0" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
       <RangeControl v-model="settings.speed" label="Playback speed" :min="0.25" :max="4" :step="0.25" :format="v => v + '×'" />
     </fieldset>
 

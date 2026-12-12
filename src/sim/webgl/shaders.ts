@@ -2,6 +2,7 @@
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
 import { DIRECT_SOLVE_CELLS } from '../physics';
+import { ACRYLIC_SHADERS } from './acrylic';
 
 type Axis = 'x' | 'y';
 
@@ -450,6 +451,8 @@ void main(){
   }
   o = vec4(pow(col, vec3(0.95)), 1);
 }`;
+
+Object.assign(SHADERS, ACRYLIC_SHADERS);
 
 export const FULLSCREEN_TRIANGLE = `#version 300 es
 void main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(p*2.0-1.0,0,1); }`;
