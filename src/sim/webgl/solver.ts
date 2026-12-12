@@ -318,7 +318,7 @@ export class WebGLSim implements Solver {
     k.run('acColumns', A.band, { tFs: A.Fs, N, h });
     k.run('acLight', A.light, {
       tFs: A.Fs, tCols: A.band, N, h, L: p.L, Hs: this.Hs, th: o.th, time: this.time, lres: sres,
-      lampSigma: ACRYLIC.lampSigma, spread: ACRYLIC.spread, boost: ACRYLIC.refractionBoost, ripple: ACRYLIC.ripple, rays: ACRYLIC.rays,
+      lampSigma: ACRYLIC.lampSigma, spread: ACRYLIC.spread, boost: ACRYLIC.refractionBoost, ripple: ACRYLIC.ripple, fill: ACRYLIC.fill, rays: ACRYLIC.rays,
     });
     k.run('acSoften', A.tmp, { tSrc: A.light, dir: [1, 0], sres, sigma: ACRYLIC.soften });
     k.run('acSoften', A.soft, { tSrc: A.tmp, dir: [0, 1], sres, sigma: ACRYLIC.soften });

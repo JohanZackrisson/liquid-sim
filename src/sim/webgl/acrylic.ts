@@ -46,7 +46,7 @@ void main(){
 /** Light arriving at each texel from the lamp, traced back through the liquids (tank frame). */
 const acLight = HEAD + `
 uniform sampler2D tFs, tCols; uniform ivec2 N; uniform float h, L, Hs, th, time;
-uniform vec2 lres; uniform float lampSigma, spread, boost, ripple; uniform int rays;
+uniform vec2 lres; uniform float lampSigma, spread, boost, ripple, fill; uniform int rays;
 out vec4 o;
 const float N_WATER = 1.333;
 const vec3 ABSORB = vec3(40.0, 12.0, 6.0);    // dye absorption (1/m): red is absorbed most
@@ -61,7 +61,9 @@ float hash2(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453);
 // the lamp: a small soft source straight above the tank; dir points towards it, in the lab frame
 float lamp(vec2 dir){ float a = atan(dir.x, dir.y); return exp(-a*a/(2.0*lampSigma*lampSigma)); }
 
-vec3 trace(vec2 p, vec2 d){
+// returns the light from the lamp along this ray, and in sky the light from a broad, even sky
+vec3 trace(vec2 p, vec2 d, out vec3 sky){
+  sky = vec3(0.0);
   float nOil = N_WATER + boost*(1.47 - N_WATER);
   p += d*h*hash2(p + d);                      // jitter the start to hide stepping patterns
   bool water = Fb(p) > 0.5;
@@ -86,7 +88,8 @@ vec3 trace(vec2 p, vec2 d){
       if (abs(sx) >= 1.0) return vec3(0.0);              // totally reflected at the lid
       vec2 air = vec2(sx, sqrt(1.0 - sx*sx));
       float c = cos(th), s = sin(th);
-      return T*exp(-ABSORB*inWater)*lamp(vec2(c*air.x - s*air.y, s*air.x + c*air.y));
+      sky = T*exp(-ABSORB*inWater);
+      return sky*lamp(vec2(c*air.x - s*air.y, s*air.x + c*air.y));
     }
     if (q.x <= 0.0 || q.x >= L || q.y <= 0.0) return vec3(0.0);   // into a wall or the floor
     float f1 = Fb(q);
@@ -121,14 +124,16 @@ vec3 trace(vec2 p, vec2 d){
 void main(){
   vec2 p = gl_FragCoord.xy/lres*vec2(L, Hs);
   float c = cos(th), s = sin(th), jit = hash2(p*7.31);
-  vec3 acc = vec3(0.0);
+  vec3 acc = vec3(0.0), skyAcc = vec3(0.0), sky;
   for (int k = 0; k < 128; k++) {
     if (k >= rays) break;
     float a = spread*((float(k) + jit)/float(rays)*2.0 - 1.0);   // fan of directions round lab "up"
-    acc += trace(p, vec2(c*sin(a) + s*cos(a), -s*sin(a) + c*cos(a)));
+    acc += trace(p, vec2(c*sin(a) + s*cos(a), -s*sin(a) + c*cos(a)), sky);
+    skyAcc += sky;
   }
-  // normalised so that light through a clear lid is about 1
-  o = vec4(acc/float(rays)*(2.0*spread)/(2.5066*lampSigma)*1.4, 1.0);
+  // lamp normalised so that light through a clear lid is about 1; the sky fills the shadows
+  vec3 lampLight = acc/float(rays)*(2.0*spread)/(2.5066*lampSigma)*1.4;
+  o = vec4(mix(lampLight, skyAcc/float(rays), fill), 1.0);
 }`;
 
 /** One direction of a separable Gaussian blur. */

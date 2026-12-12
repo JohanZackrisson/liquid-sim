@@ -16,11 +16,13 @@ export type Look = 'classic' | 'acrylic' | 'acrylic-dark';
 
 export const ACRYLIC = {
   /** angular radius of the lamp (rad) and half-width of the fan of rays traced towards it */
-  lampSigma: 0.03, spread: 0.3, rays: 32,
+  lampSigma: 0.05, spread: 0.35, rays: 32,
+  /** share of the light from a broad, even sky (fills the lamp's shadows) */
+  fill: 0.4,
   /** the real oil/water index difference makes a very weak lens; this exaggerates it */
-  refractionBoost: 3.5,
+  refractionBoost: 2.0,
   /** tilt of the boundary normal from unresolved capillary ripples */
-  ripple: 0.15,
+  ripple: 0.1,
   /** final blur of the light texture, in texels */
   soften: 0.6,
   /** how much of the lamp light the dye scatters towards the viewer, grey / dark backdrop */

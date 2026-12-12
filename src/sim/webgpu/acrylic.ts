@@ -11,7 +11,7 @@ struct Ac {
   nx: i32, ny: i32, lw: i32, lh: i32,
   h: f32, L: f32, Hs: f32, th: f32,
   time: f32, lampSigma: f32, spread: f32, boost: f32,
-  ripple: f32, rays: i32, soften: f32, _pad: f32,
+  ripple: f32, rays: i32, soften: f32, fill: f32,
 };
 `;
 
@@ -72,7 +72,10 @@ fn noise1(x: f32) -> f32 { let i = floor(x); let f = fract(x); return mix(hash1(
 fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453); }
 fn lamp(dir: vec2f) -> f32 { let a = atan2(dir.x, dir.y); return exp(-a * a / (2.0 * ac.lampSigma * ac.lampSigma)); }
 
-fn trace(p0: vec2f, d0: vec2f) -> vec3f {
+// .rgb: light from the lamp along this ray; .sky: light from a broad, even sky
+struct Ray { lamp: vec3f, sky: vec3f };
+fn trace(p0: vec2f, d0: vec2f) -> Ray {
+  let none = Ray(vec3f(0.0), vec3f(0.0));
   let nOil = N_WATER + ac.boost * (1.47 - N_WATER);
   let h = ac.h; let L = ac.L; let Hs = ac.Hs;
   var d = d0;
@@ -83,11 +86,11 @@ fn trace(p0: vec2f, d0: vec2f) -> vec3f {
     let bd = bandAt(p.x);
     if (!water && p.y > bd.y && d.y > 0.0) {
       p += d * ((Hs - 1e-6 - p.y) / d.y);
-      if (p.x <= 0.0 || p.x >= L) { return vec3f(0.0); }
+      if (p.x <= 0.0 || p.x >= L) { return none; }
     } else if (water && p.y < bd.x - h && d.y > 0.0) {
       let s = (bd.x - p.y) / d.y;
       let q = p + d * s;
-      if (q.x <= 0.0 || q.x >= L) { return vec3f(0.0); }
+      if (q.x <= 0.0 || q.x >= L) { return none; }
       inWater += s; p = q;
     }
     let f0 = Fb(p);
@@ -96,12 +99,13 @@ fn trace(p0: vec2f, d0: vec2f) -> vec3f {
     if (q.y >= Hs) {
       if (water) { inWater += (Hs - p.y) / max(d.y, 1e-3); }
       let sx = select(nOil, N_WATER, water) * d.x;
-      if (abs(sx) >= 1.0) { return vec3f(0.0); }
+      if (abs(sx) >= 1.0) { return none; }
       let air = vec2f(sx, sqrt(1.0 - sx * sx));
       let c = cos(ac.th); let s = sin(ac.th);
-      return T * exp(-ABSORB * inWater) * lamp(vec2f(c * air.x - s * air.y, s * air.x + c * air.y));
+      let sky = T * exp(-ABSORB * inWater);
+      return Ray(sky * lamp(vec2f(c * air.x - s * air.y, s * air.x + c * air.y)), sky);
     }
-    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0) { return vec3f(0.0); }
+    if (q.x <= 0.0 || q.x >= L || q.y <= 0.0) { return none; }
     let f1 = Fb(q);
     if (water) { inWater += ds; }
     if ((f0 - 0.5) * (f1 - 0.5) < 0.0) {
@@ -129,7 +133,7 @@ fn trace(p0: vec2f, d0: vec2f) -> vec3f {
     }
     p = q;
   }
-  return vec3f(0.0);
+  return none;
 }
 
 @compute @workgroup_size(${WG}, ${WG})
@@ -138,12 +142,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (c.x >= ac.lw || c.y >= ac.lh) { return; }
   let p = (vec2f(c) + 0.5) / vec2f(f32(ac.lw), f32(ac.lh)) * vec2f(ac.L, ac.Hs);
   let cs = cos(ac.th); let sn = sin(ac.th); let jit = hash2(p * 7.31);
-  var acc = vec3f(0.0);
+  var acc = vec3f(0.0); var skyAcc = vec3f(0.0);
   for (var k = 0; k < ac.rays; k++) {
     let a = ac.spread * ((f32(k) + jit) / f32(ac.rays) * 2.0 - 1.0);
-    acc += trace(p, vec2f(cs * sin(a) + sn * cos(a), -sn * sin(a) + cs * cos(a)));
+    let r = trace(p, vec2f(cs * sin(a) + sn * cos(a), -sn * sin(a) + cs * cos(a)));
+    acc += r.lamp; skyAcc += r.sky;
   }
-  lightOut[c.x + c.y * ac.lw] = vec4f(acc / f32(ac.rays) * (2.0 * ac.spread) / (2.5066 * ac.lampSigma) * 1.4, 1.0);
+  let lampLight = acc / f32(ac.rays) * (2.0 * ac.spread) / (2.5066 * ac.lampSigma) * 1.4;
+  lightOut[c.x + c.y * ac.lw] = vec4f(mix(lampLight, skyAcc / f32(ac.rays), ac.fill), 1.0);
 }`;
 
 const SOFTEN = AC_STRUCT + `
@@ -317,7 +323,7 @@ export class AcrylicRenderer {
       this.nx, this.ny, this.lw, this.lh,
       f(g.h), f(g.L), f(g.Hs), f(o.th),
       f(g.time), f(ACRYLIC.lampSigma), f(ACRYLIC.spread), f(ACRYLIC.refractionBoost),
-      f(ACRYLIC.ripple), ACRYLIC.rays, f(ACRYLIC.soften), f(0)]));
+      f(ACRYLIC.ripple), ACRYLIC.rays, f(ACRYLIC.soften), f(ACRYLIC.fill)]));
     dev.queue.writeBuffer(this.viewUniform!, 0, pack([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]),
       f(o.view[2]), f(o.X), f(o.th), f(Math.max(ACRYLIC.wall * g.L, 3 * o.view[2])),
