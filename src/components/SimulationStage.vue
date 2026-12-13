@@ -27,6 +27,7 @@ const exp = (x: number) => x.toExponential(1);
       <span>speed vs real time <b>{{ settings.running ? hud.speedRatio.toFixed(2) + '×' : 'paused' }}</b></span>
       <span>fps <b>{{ hud.fps.toFixed(0) }}</b></span>
       <span>steps/frame <b>{{ hud.stepsPerFrame.toFixed(1) }}</b></span>
+      <span>step <b>{{ (hud.dt * 1000).toFixed(2) }} ms</b> ({{ hud.dtLimit }})</span>
       <span>grid <b>{{ hud.grid }}</b></span>
       <span>engine <b>{{ hud.engine }}</b></span>
     </div>

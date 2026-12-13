@@ -95,11 +95,21 @@ export function reductionChain(nx: number, ny: number): { w: number; h: number }
 // Largest stable time step: the smallest of the capillary-wave limit (Brackbill et al.),
 // the explicit-viscosity limit and the advective CFL limit.
 export function stableTimeStep(p: SimParams, h: number, umax: number): number {
-  const capillary = Math.sqrt((p.rho1 + p.rho2) * 0.5 * h ** 3 / (2 * Math.PI * Math.max(p.sigma, 1e-12)));
+  const l = timeStepLimits(p, h, umax);
+  return Math.min(l.capillary, l.viscous, l.advective);
+}
+
+/**
+ * The three limits on the time step (s): the shortest capillary wave (√(ρ̄h³/2πσ), times p.capf;
+ * Basilisk uses √(ρ̄h³/πσ), i.e. capf = √2), explicit viscosity, and the advective CFL condition
+ * (p.cfl·h/umax; the interface advection is designed for CFL ≤ 0.5).
+ */
+export function timeStepLimits(p: SimParams, h: number, umax: number): { capillary: number; viscous: number; advective: number } {
+  const capillary = Math.sqrt((p.rho1 + p.rho2) * 0.5 * h ** 3 / (2 * Math.PI * Math.max(p.sigma, 1e-12))) * p.capf;
   const nuMax = Math.max(p.mu1 / p.rho1, p.mu2 / p.rho2);
   const viscous = 0.8 * h * h / (4 * nuMax);
   const advective = p.cfl * h / Math.max(umax, 1e-6);
-  return Math.min(capillary * p.capf, viscous, advective);
+  return { capillary, viscous, advective };
 }
 
 // Split a time interval T into equal steps no larger than the stable step, and run them.

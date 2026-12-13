@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:gpu": "vitest run --project gpu",
+    "test:fast-dt": "VITE_DT_LIMITS=0.5,1.41 vitest run --project gpu",
     "test:watch": "vitest --project unit",
     "experiment": "node experiments/run.mjs"
   },

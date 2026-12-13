@@ -3,7 +3,7 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { WebGLSim, WebGPUSim, interfacialOmega, type Solver, type SimParams, type ViewMode, type Look } from './sim';
+import { WebGLSim, WebGPUSim, interfacialOmega, timeStepLimits, type Solver, type SimParams, type ViewMode, type Look } from './sim';
 
 export type Motion = 'sway' | 'roll';
 export type PresetName = 'mix' | 'violent' | 'sway' | 'gentle' | 'tilt';
@@ -30,6 +30,8 @@ export const settings = reactive({
   look: 'classic' as Look,
   shafts: 0.2,
   speed: 1,
+  /** time-step limits: advective Courant number, and factor on the capillary limit */
+  cfl: 0.3, capf: 1,
   running: true,
 });
 
@@ -37,6 +39,8 @@ export const settings = reactive({
 export const hud = reactive({
   time: 0, waterDrift: 0, oilDrift: 0, maxSpeed: 0,
   speedRatio: 1, fps: 0, stepsPerFrame: 0,
+  /** last time step (s) and the limit that set it */
+  dt: 0, dtLimit: '–',
   grid: '–', engine: '–',
   error: '',
   /** changing it makes the stage render a new <canvas> element */
@@ -66,6 +70,7 @@ const tunedPeriod = () => Math.round(resonantPeriod() * 10) / 10;
 function liveParams(): Partial<SimParams> {
   return {
     rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, period: settings.period,
+    cfl: settings.cfl, capf: settings.capf,
     swayAmp: settings.motion === 'sway' ? settings.amp.sway : 0,
     rollAmp: settings.motion === 'roll' ? settings.amp.roll : 0,
   };
@@ -103,7 +108,7 @@ export function applyPreset(name: PresetName): void {
   settings.period = tunedPeriod();   // after the reset, so it uses the simulated tank height
 }
 
-watch(() => [settings.motion, settings.amp.sway, settings.amp.roll, settings.period, settings.mu2, settings.rho2, settings.sigma], applyLive);
+watch(() => [settings.motion, settings.amp.sway, settings.amp.roll, settings.period, settings.mu2, settings.rho2, settings.sigma, settings.cfl, settings.capf], applyLive);
 watch(() => [settings.L, settings.H, settings.nx], (now, before) => {
   if (now.every((v, i) => v === before[i])) return;
   restart();
@@ -184,6 +189,10 @@ function publishStats(s: Solver, now: number): void {
   hud.waterDrift = (st.vol1 - st.vol0) / st.vol0;
   hud.oilDrift = ((cells - st.vol1) - (cells - st.vol0)) / (cells - st.vol0);
   hud.maxSpeed = st.umax;
+  hud.dt = s.dtLast;
+  // the tightest limit (steps are a little shorter: a frame's time is split into equal steps)
+  const l = timeStepLimits(s.p, s.h, st.umax), m = Math.min(l.capillary, l.viscous, l.advective);
+  hud.dtLimit = m === l.advective ? 'flow speed (CFL)' : m === l.capillary ? 'capillary' : 'viscous';
   hud.stepsPerFrame = settings.running ? loop.stepsAvg : 0;
   hud.speedRatio = loop.speedAvg;
 }

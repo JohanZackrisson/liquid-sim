@@ -52,6 +52,8 @@ export interface Solver {
   p: SimParams;
   nx: number; ny: number; h: number; Hs: number;
   time: number; steps: number;
+  /** length of the last step (s) */
+  dtLast: number;
   stats: SimStats;
   reset(opts?: Partial<SimParams>): void;
   step(dt: number): void;

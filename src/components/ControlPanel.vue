@@ -100,6 +100,19 @@ function copyProfile() {
     </fieldset>
 
     <fieldset>
+      <legend>Time step</legend>
+      <RangeControl v-model="settings.cfl" label="CFL number" :min="0.1" :max="0.8" :step="0.05" :format="v => v.toFixed(2)" />
+      <RangeControl v-model="settings.capf" label="Capillary limit" :min="0.5" :max="2" :step="0.05" :format="v => v.toFixed(2) + '×'" />
+      <p class="note">
+        Larger values take longer steps, so violent scenes run faster. The interface scheme is
+        designed for CFL up to 0.5 (OpenFOAM's interFoam uses 0.5); 1.41× on the capillary limit
+        matches Basilisk.
+      </p>
+      <button @click="settings.cfl = 0.3; settings.capf = 1">Default (0.3, 1×)</button>
+      <button @click="settings.cfl = 0.5; settings.capf = 1.41">Faster (0.5, 1.41×)</button>
+    </fieldset>
+
+    <fieldset>
       <legend>Performance</legend>
       <button @click="runProfile">{{ hud.profiling ? 'Profiling…' : 'Profile GPU' }}</button>
       <button @click="toggleEngine">{{ usingWebGLOnly() ? 'Use WebGPU engine' : 'Use WebGL2 engine' }}</button>
