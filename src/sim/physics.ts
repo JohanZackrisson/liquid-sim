@@ -17,6 +17,8 @@ export interface SimParams {
   swayAmp: number; rollAmp: number; period: number; ramp: number; pivotY: number;
   cfl: number; capf: number; mgCyclesStage1: number; mgCyclesStage2: number;
   preSmooth: number; postSmooth: number; coarseSweeps: number;
+  /** WebGPU: the multigrid stops at the first level with at most this many cells (≤ SMALL_SOLVE_CELLS) */
+  coarseCells: number;
   init: InitialInterface; initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
   /** debugging: keep the interface fixed */
   freezeF?: boolean;
@@ -46,6 +48,7 @@ export const DEFAULTS: SimParams = {
   mgCyclesStage2: 2,           // ... and in the second (final) one
   preSmooth: 2, postSmooth: 2, // red-black Gauss–Seidel sweeps before / after coarse correction
   coarseSweeps: 12,            // only used if the coarsest level is too big for the direct solve
+  coarseCells: 576,            // WebGPU: size of the coarsest level, solved in one workgroup
 
   // initial interface: 'flat' (optionally tilted by initTilt degrees, or a cosine wave), or 'drop'
   init: 'flat', initTilt: 0, initWaveAmp: 0, initWaveMode: 1, dropR: 0.02,
@@ -53,10 +56,10 @@ export const DEFAULTS: SimParams = {
 
 // The coarsest multigrid level is solved inside a single shader when it has at most this many cells.
 export const DIRECT_SOLVE_CELLS = 64;
-// The WebGPU solver instead stops at the first level with at most this many cells and solves it
-// with red-black SOR in one workgroup (shared memory), in a single dispatch: on a real GPU each
-// dispatch costs about the same however small its grid, so the small levels cost more passes
-// than work.
+// The WebGPU solver instead stops at the first level with at most p.coarseCells cells and solves
+// it with red-black SOR in one workgroup (shared memory), in a single dispatch, saving the passes
+// of the levels below. The solve runs on one group of GPU cores, so it must stay small: 2,304
+// cells cost about 1 ms on an Apple GPU. This is the largest size the shared memory holds.
 export const SMALL_SOLVE_CELLS = 2304;
 
 // ---------- grid ----------

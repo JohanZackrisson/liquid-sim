@@ -68,11 +68,13 @@ of sway and roll: Euler, centrifugal and Coriolis), on a staggered (MAC) grid:
 - **Momentum:** SSP-RK2, 3rd-order upwind advection, variable-viscosity stress, no-slip walls.
 - **Pressure:** variable-density projection solved by geometric multigrid (red-black Gauss–Seidel,
   direct solve of the coarsest level). On a real GPU each pass costs about the same however small
-  its grid, so the WebGPU engine stops the multigrid at the first level of at most 2,304 cells
-  (96×24 at nx 768) and solves it with red-black SOR in one workgroup, in a single dispatch, and
-  it fuses passes that do not depend on each other (both velocity components, the correction
-  with the pressure update, the coefficients of both directions, each VOF sweep's fluxes with its
-  update). That halves its passes per step (216 → 108 at nx 768).
+  its grid, so the WebGPU engine stops the multigrid at the first level of at most 576 cells
+  (48×12 at nx 768; `?coarse=N` in the address changes it, up to 2,304) and solves it with
+  red-black SOR in one workgroup, in a single dispatch, and it fuses passes that do not depend on
+  each other (both velocity components, the correction with the pressure update, the
+  coefficients of both directions, each VOF sweep's fluxes with its update). That cuts its passes
+  per step from 216 to about 135 at nx 768. The single-workgroup solve runs on one group of GPU
+  cores, so it must stay small: at 2,304 cells it cost about 1 ms on an Apple GPU.
 
 **Time step.** Each step is as long as the tightest of three limits allows: the shortest capillary
 wave (√(ρ̄h³/2πσ), times a factor; Basilisk's limit is 1.41× this), explicit viscosity, and the

@@ -152,7 +152,7 @@ export class WebGPUSim implements Solver {
     this.V = [B(nx * (ny + 1)), B(nx * (ny + 1)), B(nx * (ny + 1))];
     this.K = B(nx * ny * 4); this.Kraw = B(nx * ny * 4);
     this.P = B(nx * ny);
-    const sizes = multigridLevels(nx, ny, h, SMALL_SOLVE_CELLS);
+    const sizes = multigridLevels(nx, ny, h, Math.min(p.coarseCells, SMALL_SOLVE_CELLS));
     this.levels = sizes.map((L, l) => {
       const C = sizes[l + 1] ?? L;
       return {

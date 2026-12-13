@@ -77,7 +77,9 @@ function liveParams(): Partial<SimParams> {
 }
 /** All parameters; tank size, resolution and the initial state need a reset. */
 function allParams(): Partial<SimParams> {
-  return { ...liveParams(), L: settings.L, H: settings.H, nx: settings.nx, init: 'flat', initTilt: settings.initTilt, initWaveAmp: 0, ramp: 0 };
+  // ?coarse=N in the address sets the WebGPU coarsest multigrid level size (for profiling)
+  const coarse = Number(new URLSearchParams(location.search).get('coarse'));
+  return { ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx, init: 'flat', initTilt: settings.initTilt, initWaveAmp: 0, ramp: 0 };
 }
 
 function applyLive(): void { if (sim) Object.assign(sim.p, liveParams()); }
