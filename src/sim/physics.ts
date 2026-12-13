@@ -53,6 +53,11 @@ export const DEFAULTS: SimParams = {
 
 // The coarsest multigrid level is solved inside a single shader when it has at most this many cells.
 export const DIRECT_SOLVE_CELLS = 64;
+// The WebGPU solver instead stops at the first level with at most this many cells and solves it
+// with red-black SOR in one workgroup (shared memory), in a single dispatch: on a real GPU each
+// dispatch costs about the same however small its grid, so the small levels cost more passes
+// than work.
+export const SMALL_SOLVE_CELLS = 2304;
 
 // ---------- grid ----------
 
@@ -68,12 +73,12 @@ export function gridLayout(p: SimParams): GridLayout {
 }
 
 // Multigrid hierarchy: halve the grid until it is odd-sized or small enough for the direct solve.
-export function multigridLevels(nx: number, ny: number, h: number): LevelSize[] {
+export function multigridLevels(nx: number, ny: number, h: number, coarsest = DIRECT_SOLVE_CELLS): LevelSize[] {
   const levels: LevelSize[] = [];
   let w = nx, hh = ny, hl = h;
   for (;;) {
     levels.push({ w, h: hh, hl });
-    if (w % 2 || hh % 2 || w * hh <= DIRECT_SOLVE_CELLS || hh <= 1) break;
+    if (w % 2 || hh % 2 || w * hh <= coarsest || hh <= 1) break;
     w /= 2; hh /= 2; hl *= 2;
   }
   return levels;

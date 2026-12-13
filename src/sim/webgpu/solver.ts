@@ -6,7 +6,7 @@
 //   - all bind groups are built once per reset, so a step only records dispatches.
 
 import {
-  DEFAULTS, DIRECT_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
+  DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
   stableTimeStep, advanceBy, tankMotion, bodyForcing, initialVolumeFraction,
   type SimParams, type LevelSize, type TankMotion,
 } from '../physics';
@@ -24,13 +24,12 @@ interface ReductionStage { w: number; h: number; buf: GPUBuffer; uniform: GPUBuf
 interface Bound { kernel: string; group: GPUBindGroup }
 
 interface BindGroups {
-  sweep: Record<'first' | 'second', Record<'x' | 'y', [flux: Bound, update: Bound]>>;
+  sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
   curvature: Bound; curvatureFill: Bound;
-  betaX: Bound; betaY: Bound; coarsenBeta: [Bound, Bound][];
-  momentum: [Bound, Bound][];
+  beta: Bound; coarsenBeta: Bound[];
+  momentum: Bound[][];
   divergence: Bound;
-  correct: [Bound, Bound][];
-  addPressure: Bound[];
+  correct: Bound[];
   levels: { redZero: Bound; red: Bound; black: Bound; restrict?: Bound; prolong?: Bound; directSolve?: Bound }[];
   copyF: Bound;
   stats: Bound; reduce: Bound[];
@@ -67,7 +66,6 @@ export class WebGPUSim implements Solver {
   V: GPUBuffer[] = [];
   P!: GPUBuffer;
   K!: GPUBuffer; Kraw!: GPUBuffer;
-  flux!: { x: GPUBuffer; y: GPUBuffer };
   levels: Level[] = [];
   reduction: ReductionStage[] = [];
 
@@ -77,6 +75,8 @@ export class WebGPUSim implements Solver {
   private variants!: { redZero: GPUBuffer; red: GPUBuffer; black: GPUBuffer; stage: GPUBuffer[] };
   private bg!: BindGroups;
   private dispatchCount = 0;
+  /** both momentum components in one dispatch (needs 9 storage buffers per shader stage) */
+  private get fuseMomentum(): boolean { return 'momentum' in this.pipelines; }
 
   private umax = 0;
   private prevUmax = 0;
@@ -98,7 +98,9 @@ export class WebGPUSim implements Solver {
     if (!navigator.gpu) throw new Error('WebGPU not available');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('no WebGPU adapter');
-    const device = await adapter.requestDevice();
+    // fused kernels may bind up to 9 storage buffers; ask for that where the adapter has it
+    const maxStorage = Math.min(adapter.limits.maxStorageBuffersPerShaderStage, 10);
+    const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: maxStorage } });
     const sim = new WebGPUSim(device, adapter);
     if (canvas) {
       sim.context = canvas.getContext('webgpu');
@@ -113,7 +115,10 @@ export class WebGPUSim implements Solver {
   private constructor(device: GPUDevice, adapter: GPUAdapter) {
     this.dev = device;
     this.adapter = adapter;
+    const storageLimit = device.limits.maxStorageBuffersPerShaderStage;
     for (const name in KERNELS) {
+      const storage = KERNELS[name].bindings.filter(([, kind]) => /^(read|write)/.test(kind)).length;
+      if (storage > storageLimit) continue;   // see fuseMomentum
       const code = STRUCTS + declareBindings(KERNELS[name].bindings) + KERNELS[name].src;
       const module = device.createShaderModule({ code, label: name });
       module.getCompilationInfo().then(info => {
@@ -145,10 +150,9 @@ export class WebGPUSim implements Solver {
     this.F = [B(nx * ny), B(nx * ny), B(nx * ny)];
     this.U = [B((nx + 1) * ny), B((nx + 1) * ny), B((nx + 1) * ny)];
     this.V = [B(nx * (ny + 1)), B(nx * (ny + 1)), B(nx * (ny + 1))];
-    this.flux = { x: B((nx + 1) * ny), y: B(nx * (ny + 1)) };
     this.K = B(nx * ny * 4); this.Kraw = B(nx * ny * 4);
     this.P = B(nx * ny);
-    const sizes = multigridLevels(nx, ny, h);
+    const sizes = multigridLevels(nx, ny, h, SMALL_SOLVE_CELLS);
     this.levels = sizes.map((L, l) => {
       const C = sizes[l + 1] ?? L;
       return {
@@ -195,16 +199,14 @@ export class WebGPUSim implements Solver {
     const grid = this.gridUniform, params = this.paramsUniform, F = this.F, U = this.U, V = this.V;
     const L0 = this.levels[0], Fnew = F[2];
     // interface: the first sweep reads F[0] and writes F[1], the second reads F[1] and writes F[2]
-    const sweep = (axis: 'x' | 'y', Fs: GPUBuffer, Fout: GPUBuffer): [Bound, Bound] => {
-      const Vel = axis === 'x' ? U[0] : V[0], Flux = this.flux[axis], A = axis.toUpperCase();
-      return [this.bind('flux' + A, { grid, params, Fs, Vel, Flux }),
-              this.bind('update' + A, { grid, params, Fs, Fstart: F[0], Flux, Vel, Fout })];
-    };
+    const sweep = (axis: 'x' | 'y', Fs: GPUBuffer, Fout: GPUBuffer): Bound =>
+      this.bind('advect' + axis.toUpperCase(), { grid, params, Fs, Fstart: F[0], Vel: axis === 'x' ? U[0] : V[0], Fout });
     // stage 1 evaluates at U[0] and writes U[1]; stage 2 evaluates at U[2], with U[0] as the base
-    const momentum = (k: number, Ueval: GPUBuffer, Veval: GPUBuffer): [Bound, Bound] => {
+    const momentum = (k: number, Ueval: GPUBuffer, Veval: GPUBuffer): Bound[] => {
       const common = { grid, params, variant: this.variants.stage[k], U: Ueval, V: Veval, Fs: Fnew, K: this.K, P: this.P };
-      return [this.bind('momentumU', { ...common, Ubase: U[0], Uout: U[1] }),
-              this.bind('momentumV', { ...common, Vbase: V[0], Vout: V[1] })];
+      return this.fuseMomentum
+        ? [this.bind('momentum', { ...common, Ubase: U[0], Uout: U[1], Vbase: V[0], Vout: V[1] })]
+        : [this.bind('momentumU', { ...common, Ubase: U[0], Uout: U[1] }), this.bind('momentumV', { ...common, Vbase: V[0], Vout: V[1] })];
     };
     const R = this.reduction;
     this.bg = {
@@ -214,18 +216,14 @@ export class WebGPUSim implements Solver {
       },
       curvature: this.bind('curvature', { grid, Fs: Fnew, Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
-      betaX: this.bind('betaX', { grid, params, Fs: Fnew, Beta: L0.bx }),
-      betaY: this.bind('betaY', { grid, params, Fs: Fnew, Beta: L0.by }),
-      coarsenBeta: this.levels.slice(1).map((L, i) => [
-        this.bind('coarsenBetaX', { lvl: L.uniform, BetaFine: this.levels[i].bx, Beta: L.bx }),
-        this.bind('coarsenBetaY', { lvl: L.uniform, BetaFine: this.levels[i].by, Beta: L.by })]),
+      beta: this.bind('beta', { grid, params, Fs: Fnew, BetaX: L0.bx, BetaY: L0.by }),
+      coarsenBeta: this.levels.slice(1).map((L, i) =>
+        this.bind('coarsenBeta', { lvl: L.uniform, FineX: this.levels[i].bx, FineY: this.levels[i].by, BetaX: L.bx, BetaY: L.by })),
       momentum: [momentum(0, U[0], V[0]), momentum(1, U[2], V[2])],
       divergence: this.bind('divergence', { grid, U: U[1], V: V[1], Rhs: L0.rhs }),
       // stage 1 projects into U[2], stage 2 into U[0]
-      correct: [[U[2], V[2]], [U[0], V[0]]].map(([Uout, Vout]) => [
-        this.bind('correctU', { grid, U: U[1], Phi: L0.phi, Bx: L0.bx, Uout }),
-        this.bind('correctV', { grid, V: V[1], Phi: L0.phi, By: L0.by, Vout })]),
-      addPressure: [0, 1].map(k => this.bind('addPressure', { grid, params, variant: this.variants.stage[k], P: this.P, Phi: L0.phi })),
+      correct: [[U[2], V[2]], [U[0], V[0]]].map(([Uout, Vout], k) => this.bind('correct', {
+        grid, params, variant: this.variants.stage[k], U: U[1], V: V[1], Phi: L0.phi, Bx: L0.bx, By: L0.by, Uout, Vout, P: this.P })),
       levels: this.levels.map((L, l) => {
         const C = this.levels[l + 1], lvl = L.uniform;
         const smooth = (v: GPUBuffer) => this.bind('smooth', { lvl, variant: v, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by });
@@ -233,8 +231,8 @@ export class WebGPUSim implements Solver {
           redZero: smooth(this.variants.redZero), red: smooth(this.variants.red), black: smooth(this.variants.black),
           restrict: C && this.bind('restrictResidual', { lvl, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by, RhsCoarse: C.rhs }),
           prolong: C && this.bind('prolong', { lvl, Phi: L.phi, Coarse: C.phi }),
-          directSolve: !C && L.w * L.h <= DIRECT_SOLVE_CELLS
-            ? this.bind('coarseSolve', { lvl, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by }) : undefined,
+          directSolve: !C && L.w * L.h <= SMALL_SOLVE_CELLS
+            ? this.bind('smallSolve', { lvl, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by }) : undefined,
         };
       }),
       copyF: this.bind('copy', { grid, Src: F[2], Dst: F[0] }),
@@ -271,19 +269,15 @@ export class WebGPUSim implements Solver {
 
   private encodeInterface(pass: GPUComputePassEncoder, yFirst: boolean): void {
     const { nx, ny } = this, s = this.bg.sweep;
-    const size = { x: [nx + 1, ny], y: [nx, ny + 1] } as const;
     const [a, b] = yFirst ? ['y', 'x'] as const : ['x', 'y'] as const;
-    this.dispatch(pass, s.first[a][0], size[a][0], size[a][1]); this.dispatch(pass, s.first[a][1], nx, ny);
-    this.dispatch(pass, s.second[b][0], size[b][0], size[b][1]); this.dispatch(pass, s.second[b][1], nx, ny);
+    this.dispatch(pass, s.first[a], nx, ny);
+    this.dispatch(pass, s.second[b], nx, ny);
   }
 
   private encodeCoefficients(pass: GPUComputePassEncoder): void {
     const { nx, ny } = this, bg = this.bg;
-    this.dispatch(pass, bg.betaX, nx + 1, ny); this.dispatch(pass, bg.betaY, nx, ny + 1);
-    bg.coarsenBeta.forEach(([bx, by], i) => {
-      const L = this.levels[i + 1];
-      this.dispatch(pass, bx, L.w + 1, L.h); this.dispatch(pass, by, L.w, L.h + 1);
-    });
+    this.dispatch(pass, bg.beta, nx + 1, ny + 1);
+    bg.coarsenBeta.forEach((b, i) => { const L = this.levels[i + 1]; this.dispatch(pass, b, L.w + 1, L.h + 1); });
   }
 
   /** One complete time step, in the same order as WebGLSim.step(). */
@@ -293,12 +287,11 @@ export class WebGPUSim implements Solver {
     this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny);
     this.encodeCoefficients(pass);
     for (let k = 0; k < 2; k++) {
-      this.dispatch(pass, bg.momentum[k][0], nx + 1, ny); this.dispatch(pass, bg.momentum[k][1], nx, ny + 1);
+      for (const m of bg.momentum[k]) this.dispatch(pass, m, nx + 1, ny + 1);
       this.dispatch(pass, bg.divergence, nx, ny);
       const cycles = k === 0 ? p.mgCyclesStage1 : p.mgCyclesStage2;
       for (let c = 0; c < cycles; c++) this.encodeVcycle(pass, 0, c === 0);
-      this.dispatch(pass, bg.correct[k][0], nx + 1, ny); this.dispatch(pass, bg.correct[k][1], nx, ny + 1);
-      this.dispatch(pass, bg.addPressure[k], nx, ny);
+      this.dispatch(pass, bg.correct[k], nx + 1, ny + 1);
     }
     this.dispatch(pass, bg.copyF, nx, ny);
   }
@@ -314,7 +307,7 @@ export class WebGPUSim implements Solver {
   private encodeVcycle(pass: GPUComputePassEncoder, l: number, zeroGuess: boolean): void {
     const L = this.levels[l], b = this.bg.levels[l], p = this.p;
     if (l === this.levels.length - 1) {
-      if (b.directSolve) this.dispatch(pass, b.directSolve, L.w, L.h);
+      if (b.directSolve) this.dispatch(pass, b.directSolve, 1, 1);   // one workgroup
       else this.encodeSmooth(pass, l, p.coarseSweeps, zeroGuess);
       return;
     }
@@ -419,14 +412,21 @@ export class WebGPUSim implements Solver {
       go(); await dev.queue.onSubmittedWorkDone();   // warm-up
       const t0 = performance.now();
       go(); await dev.queue.onSubmittedWorkDone();
-      return { ms: (performance.now() - t0) / n, passes: this.dispatchCount / n };
+      // less the fixed cost of submitting and waiting, which would otherwise dominate small phases
+      return { ms: Math.max(0, performance.now() - t0 - overhead) / n, passes: this.dispatchCount / n };
     };
+    let overhead = Infinity;   // an empty submission, best of three
+    for (let r = 0; r < 3; r++) {
+      const enc = dev.createCommandEncoder(); enc.beginComputePass().end();
+      const t0 = performance.now(); dev.queue.submit([enc.finish()]); await dev.queue.onSubmittedWorkDone();
+      overhead = Math.min(overhead, performance.now() - t0);
+    }
     const vof = await time(ps => this.encodeInterface(ps, false));
     const curvature = await time(ps => { this.dispatch(ps, bg.curvature, nx, ny); this.dispatch(ps, bg.curvatureFill, nx, ny); });
     const coefficients = await time(ps => this.encodeCoefficients(ps));
-    const momentum = await time(ps => { this.dispatch(ps, bg.momentum[0][0], nx + 1, ny); this.dispatch(ps, bg.momentum[0][1], nx, ny + 1); });
+    const momentum = await time(ps => { for (const m of bg.momentum[0]) this.dispatch(ps, m, nx + 1, ny + 1); });
     const vcycle = await time(ps => { this.dispatch(ps, bg.divergence, nx, ny); this.encodeVcycle(ps, 0, true); });
-    const correction = await time(ps => { this.dispatch(ps, bg.correct[0][0], nx + 1, ny); this.dispatch(ps, bg.correct[0][1], nx, ny + 1); });
+    const correction = await time(ps => this.dispatch(ps, bg.correct[0], nx + 1, ny + 1));
     const smoothPerLevel = [];
     for (let l = 0; l < this.levels.length - 1; l++) {
       const L = this.levels[l];

@@ -1,7 +1,7 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { DIRECT_SOLVE_CELLS } from '../physics';
+import { SMALL_SOLVE_CELLS } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
@@ -58,6 +58,29 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   ${body}
 }`;
 
+// Several bodies written for onGrid / onLevel run by one dispatch: each becomes a function of the
+// cell, so its early returns only end its own part. Dispatch over the largest of their ranges.
+const fusedOnGrid = (bodies: string[]) => bodies.map((b, i) => `
+fn part${i}(c: vec2i) {
+  let nx = grid.nx; let ny = grid.ny; let h = grid.h;
+  ${b}
+}`).join('') + `
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let c = vec2i(gid.xy);
+  ${bodies.map((_, i) => `part${i}(c);`).join(' ')}
+}`;
+const fusedOnLevel = (bodies: string[]) => bodies.map((b, i) => `
+fn part${i}(c: vec2i) {
+  let w = lvl.nx; let hh = lvl.ny; let hl = lvl.h;
+  ${b}
+}`).join('') + `
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let c = vec2i(gid.xy);
+  ${bodies.map((_, i) => `part${i}(c);`).join(' ')}
+}`;
+
 // water fraction with cells outside the grid clamped to the nearest edge (reads buffer Fs)
 const CELL_AT = `
 fn cellAt(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1)); return Fs[q.x + q.y * grid.nx]; }
@@ -103,15 +126,19 @@ fn interfaceNormal(c: vec2i) -> vec2f {
 export const KERNELS: Record<string, Kernel> = {};
 
 // ---------- interface advection ----------
+// One directional sweep per dispatch: each cell computes the fluxes through its own two faces
+// (every inner face is computed by both its cells, the same way, so the volume stays conserved).
 // axis 'x': faces are (nx+1) × ny, velocity U;  axis 'y': nx × (ny+1), velocity V.
-const fluxKernel = (axis: Axis): Kernel => {
+const advectKernel = (axis: Axis): Kernel => {
   const X = axis === 'x', along = axis, across = X ? 'y' : 'x';
   return {
-    bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Vel', 'read'], ['Flux', 'write']],
-    src: CELL_AT + PLIC + onGrid(`
-  if (${X ? 'c.x > nx || c.y >= ny' : 'c.x >= nx || c.y > ny'}) { return; }
+    bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Fstart', 'read'], ['Vel', 'read'], ['Fout', 'write']],
+    src: CELL_AT + PLIC + `
+// the fraction of a cell's volume carried through face c (the face below / left of cell c)
+fn faceFlux(c: vec2i) -> f32 {
+  let nx = grid.nx; let ny = grid.ny; let h = grid.h;
   let o = ${X ? 'c.x + c.y * (nx + 1)' : 'c.x + c.y * nx'};
-  if (c.${along} == 0 || c.${along} == n${along}) { Flux[o] = 0.0; return; }
+  if (c.${along} == 0 || c.${along} == n${along}) { return 0.0; }
   let dt = params.dt;
   let u = Vel[o];
   let courant = abs(u) * dt / h;
@@ -128,29 +155,23 @@ const fluxKernel = (axis: Axis): Kernel => {
       frac = cutVolume(m1 / s, m2 / s, (a - abs(m.${along}) * s0) / s);
     }
   }
-  Flux[o] = sign(u) * courant * frac;`),
-  };
-};
-KERNELS.fluxX = fluxKernel('x');
-KERNELS.fluxY = fluxKernel('y');
-
-const updateKernel = (axis: Axis): Kernel => ({
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Fstart', 'read'], ['Flux', 'read'], ['Vel', 'read'], ['Fout', 'write']],
-  src: onGrid(`
+  return sign(u) * courant * frac;
+}
+` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let dt = params.dt;
   let o = c.x + c.y * nx;
   let cc = select(0.0, 1.0, Fstart[o] > 0.5);
-  ${axis === 'x'
-    ? 'let f = c.x + c.y * (nx + 1); let next = f + 1;'      // faces left and right of the cell
-    : 'let f = o; let next = o + nx;'}                       // faces below and above
+  ${X ? 'let f = c.x + c.y * (nx + 1); let next = f + 1; let e = vec2i(1, 0);'      // faces left and right of the cell
+      : 'let f = o; let next = o + nx; let e = vec2i(0, 1);'}                     // faces below and above
   // In full cells the flux difference and the dilation term nearly cancel: combine them first
   // (adding them to F one at a time loses volume to rounding).
-  let dF = -(Flux[next] - Flux[f]) + cc * (Vel[next] - Vel[f]) * dt / h;
+  let dF = -(faceFlux(c + e) - faceFlux(c)) + cc * (Vel[next] - Vel[f]) * dt / h;
   Fout[o] = Fs[o] + dF;`),
-});
-KERNELS.updateX = updateKernel('x');
-KERNELS.updateY = updateKernel('y');
+  };
+};
+KERNELS.advectX = advectKernel('x');
+KERNELS.advectY = advectKernel('y');
 
 // ---------- curvature ----------
 KERNELS.curvature = {
@@ -236,9 +257,7 @@ fn faceCurvature(ka: vec4f, kb: vec4f) -> f32 { let w = ka.y + kb.y; return sele
 const MOMENTUM_BINDINGS: Binding[] = [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'],
   ['U', 'read'], ['V', 'read'], ['Fs', 'read'], ['K', 'read4'], ['P', 'read']];
 
-KERNELS.momentumU = {
-  bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write']],
-  src: MOMENTUM_COMMON + onGrid(`
+const MOMENTUM_U = `
   if (c.x > nx || c.y >= ny) { return; }
   let i = c.x; let j = c.y; let o = i + j * (nx + 1);
   if (i == 0 || i == nx) { Uout[o] = 0.0; return; }
@@ -257,11 +276,8 @@ KERNELS.momentumU = {
   let body = (1.0 - params.rho0 / rho) * S.gEff.x + S.alpha * r.y + S.omega * S.omega * r.x + 2.0 * S.omega * vbar;
   let gradP = (P[i + j * nx] - P[(i-1) + j * nx]) / (h * rho);
   let rhs = -params.advect * adv + visc + tension + body;
-  Uout[o] = S.wOld * Ubase[o] + S.wNew * (u0 + dt * rhs) - S.dtProj * gradP;`),
-};
-KERNELS.momentumV = {
-  bindings: [...MOMENTUM_BINDINGS, ['Vbase', 'read'], ['Vout', 'write']],
-  src: MOMENTUM_COMMON + onGrid(`
+  Uout[o] = S.wOld * Ubase[o] + S.wNew * (u0 + dt * rhs) - S.dtProj * gradP;`;
+const MOMENTUM_V = `
   if (c.x >= nx || c.y > ny) { return; }
   let i = c.x; let j = c.y; let o = i + j * nx;
   if (j == 0 || j == ny) { Vout[o] = 0.0; return; }
@@ -280,41 +296,40 @@ KERNELS.momentumV = {
   let body = (1.0 - params.rho0 / rho) * S.gEff.y - S.alpha * r.x + S.omega * S.omega * r.y - 2.0 * S.omega * ubar;
   let gradP = (P[i + j * nx] - P[i + (j-1) * nx]) / (h * rho);
   let rhs = -params.advect * adv + visc + tension + body;
-  Vout[o] = S.wOld * Vbase[o] + S.wNew * (v0 + dt * rhs) - S.dtProj * gradP;`),
+  Vout[o] = S.wOld * Vbase[o] + S.wNew * (v0 + dt * rhs) - S.dtProj * gradP;`;
+KERNELS.momentumU = { bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_U) };
+KERNELS.momentumV = { bindings: [...MOMENTUM_BINDINGS, ['Vbase', 'read'], ['Vout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_V) };
+// both components in one dispatch over (nx + 1) × (ny + 1); needs 9 storage buffers, so only
+// where the device allows more than WebGPU's guaranteed 8
+KERNELS.momentum = {
+  bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write'], ['Vbase', 'read'], ['Vout', 'write']],
+  src: MOMENTUM_COMMON + fusedOnGrid([MOMENTUM_U, MOMENTUM_V]),
 };
 
 // ---------- pressure projection and multigrid ----------
 const DENSITY = `fn density(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.rho1 + (1.0 - F) * params.rho2; }`;
-KERNELS.betaX = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Beta', 'write']],
-  src: CELL_AT + DENSITY + onGrid(`
+KERNELS.beta = {       // β on the x and y faces, one dispatch over (nx + 1) × (ny + 1)
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['BetaX', 'write'], ['BetaY', 'write']],
+  src: CELL_AT + DENSITY + fusedOnGrid([`
   if (c.x > nx || c.y >= ny) { return; }
   let o = c.x + c.y * (nx + 1);
-  if (c.x == 0 || c.x == nx) { Beta[o] = 0.0; return; }
-  Beta[o] = 2.0 / (density(cellAt(c - vec2i(1, 0))) + density(cellAt(c)));`),
-};
-KERNELS.betaY = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Beta', 'write']],
-  src: CELL_AT + DENSITY + onGrid(`
+  if (c.x == 0 || c.x == nx) { BetaX[o] = 0.0; return; }
+  BetaX[o] = 2.0 / (density(cellAt(c - vec2i(1, 0))) + density(cellAt(c)));`, `
   if (c.x >= nx || c.y > ny) { return; }
   let o = c.x + c.y * nx;
-  if (c.y == 0 || c.y == ny) { Beta[o] = 0.0; return; }
-  Beta[o] = 2.0 / (density(cellAt(c - vec2i(0, 1))) + density(cellAt(c)));`),
+  if (c.y == 0 || c.y == ny) { BetaY[o] = 0.0; return; }
+  BetaY[o] = 2.0 / (density(cellAt(c - vec2i(0, 1))) + density(cellAt(c)));`]),
 };
-// dispatched with the coarse level's uniforms; the fine level is twice as large
-KERNELS.coarsenBetaX = {
-  bindings: [['lvl', 'level'], ['BetaFine', 'read'], ['Beta', 'write']],
-  src: onLevel(`
+// dispatched over (w + 1) × (h + 1) with the coarse level's uniforms; the fine level is twice as large
+KERNELS.coarsenBeta = {
+  bindings: [['lvl', 'level'], ['FineX', 'read'], ['FineY', 'read'], ['BetaX', 'write'], ['BetaY', 'write']],
+  src: fusedOnLevel([`
   if (c.x > w || c.y >= hh) { return; }
   let wf = 2 * w;
-  Beta[c.x + c.y * (w + 1)] = 0.5 * (BetaFine[2 * c.x + 2 * c.y * (wf + 1)] + BetaFine[2 * c.x + (2 * c.y + 1) * (wf + 1)]);`),
-};
-KERNELS.coarsenBetaY = {
-  bindings: [['lvl', 'level'], ['BetaFine', 'read'], ['Beta', 'write']],
-  src: onLevel(`
+  BetaX[c.x + c.y * (w + 1)] = 0.5 * (FineX[2 * c.x + 2 * c.y * (wf + 1)] + FineX[2 * c.x + (2 * c.y + 1) * (wf + 1)]);`, `
   if (c.x >= w || c.y > hh) { return; }
   let wf = 2 * w;
-  Beta[c.x + c.y * w] = 0.5 * (BetaFine[2 * c.x + 2 * c.y * wf] + BetaFine[2 * c.x + 1 + 2 * c.y * wf]);`),
+  BetaY[c.x + c.y * w] = 0.5 * (FineY[2 * c.x + 2 * c.y * wf] + FineY[2 * c.x + 1 + 2 * c.y * wf]);`]),
 };
 KERNELS.divergence = {
   bindings: [['grid', 'grid'], ['U', 'read'], ['V', 'read'], ['Rhs', 'write']],
@@ -365,49 +380,68 @@ fn E(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(lvl.coarseNx - 1, lvl.c
   let e = 0.5625 * E(I) + 0.1875 * (E(I + vec2i(s.x, 0)) + E(I + vec2i(0, s.y))) + 0.0625 * E(I + s);
   Phi[c.x + c.y * w] += e;`),
 };
-KERNELS.coarseSolve = {
+// The whole coarsest level in one workgroup: red-black SOR on φ held in shared memory, enough
+// iterations to cut the error about a hundredfold, then the mean removed (pure Neumann problem).
+// Dispatched as a single workgroup.
+KERNELS.smallSolve = {
   bindings: [['lvl', 'level'], ['Phi', 'write'], ['Rhs', 'read'], ['Bx', 'read'], ['By', 'read']],
-  src: onLevel(`
-  if (c.x >= w || c.y >= hh) { return; }
-  var x: array<f32, ${DIRECT_SOLVE_CELLS}>; var r: array<f32, ${DIRECT_SOLVE_CELLS}>;
-  var bw: array<f32, ${DIRECT_SOLVE_CELLS}>; var be: array<f32, ${DIRECT_SOLVE_CELLS}>;
-  var bs: array<f32, ${DIRECT_SOLVE_CELLS}>; var bn: array<f32, ${DIRECT_SOLVE_CELLS}>;
-  let n = w * hh; let omega = lvl.sorOmega;
-  for (var k = 0; k < n; k++) { let q = vec2i(k % w, k / w);
-    x[k] = 0.0; r[k] = Rhs[k] * hl * hl;
-    bw[k] = Bx[q.x + q.y * (w + 1)]; be[k] = Bx[q.x + 1 + q.y * (w + 1)]; bs[k] = By[q.x + q.y * w]; bn[k] = By[q.x + (q.y + 1) * w]; }
-  for (var it = 0; it < 60; it++) { for (var k = 0; k < n; k++) {
-    let i = k % w; let j = k / w;
-    var s = 0.0;
-    if (i > 0) { s += bw[k] * x[k - 1]; } if (i < w - 1) { s += be[k] * x[k + 1]; }
-    if (j > 0) { s += bs[k] * x[k - w]; } if (j < hh - 1) { s += bn[k] * x[k + w]; }
-    let xn = (s - r[k]) / (bw[k] + be[k] + bs[k] + bn[k]);
-    x[k] += omega * (xn - x[k]); } }
-  var m = 0.0; for (var k = 0; k < n; k++) { m += x[k]; }
-  Phi[c.x + c.y * w] = x[c.x + c.y * w] - m / f32(n);`),
+  src: `
+const T = 256;
+var<workgroup> x: array<f32, ${SMALL_SOLVE_CELLS}>;
+var<workgroup> part: array<f32, T>;
+@compute @workgroup_size(T)
+fn main(@builtin(local_invocation_index) li: u32) {
+  let t = i32(li);
+  let w = lvl.nx; let hh = lvl.ny; let n = w * hh; let h2 = lvl.h * lvl.h; let omega = lvl.sorOmega;
+  for (var k = t; k < n; k += T) { x[k] = 0.0; }
+  workgroupBarrier();
+  let iters = i32(0.6 * f32(max(w, hh))) + 10;
+  for (var it = 0; it < iters; it++) {
+    for (var color = 0; color < 2; color++) {
+      for (var k = t; k < n; k += T) {
+        let i = k % w; let j = k / w;
+        if (((i + j) & 1) == color) {
+          let bw = Bx[i + j * (w + 1)]; let be = Bx[i + 1 + j * (w + 1)];
+          let bs = By[i + j * w]; let bn = By[i + (j + 1) * w];
+          var s = 0.0;
+          if (i > 0) { s += bw * x[k - 1]; }
+          if (i < w - 1) { s += be * x[k + 1]; }
+          if (j > 0) { s += bs * x[k - w]; }
+          if (j < hh - 1) { s += bn * x[k + w]; }
+          x[k] += omega * ((s - h2 * Rhs[k]) / (bw + be + bs + bn) - x[k]);
+        }
+      }
+      workgroupBarrier();
+    }
+  }
+  var m = 0.0;
+  for (var k = t; k < n; k += T) { m += x[k]; }
+  part[t] = m;
+  workgroupBarrier();
+  for (var s = T / 2; s > 0; s /= 2) {
+    if (t < s) { part[t] += part[t + s]; }
+    workgroupBarrier();
+  }
+  let mean = part[0] / f32(n);
+  for (var k = t; k < n; k += T) { Phi[k] = x[k] - mean; }
+}`,
 };
-KERNELS.correctU = {
-  bindings: [['grid', 'grid'], ['U', 'read'], ['Phi', 'read'], ['Bx', 'read'], ['Uout', 'write']],
-  src: onGrid(`
+// u and v made divergence-free, and the pressure updated: one dispatch over (nx + 1) × (ny + 1)
+KERNELS.correct = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['U', 'read'], ['V', 'read'], ['Phi', 'read'],
+    ['Bx', 'read'], ['By', 'read'], ['Uout', 'write'], ['Vout', 'write'], ['P', 'write']],
+  src: fusedOnGrid([`
   if (c.x > nx || c.y >= ny) { return; }
   let o = c.x + c.y * (nx + 1);
   if (c.x == 0 || c.x == nx) { Uout[o] = 0.0; return; }
-  Uout[o] = U[o] - Bx[o] * (Phi[c.x + c.y * nx] - Phi[c.x - 1 + c.y * nx]) / h;`),
-};
-KERNELS.correctV = {
-  bindings: [['grid', 'grid'], ['V', 'read'], ['Phi', 'read'], ['By', 'read'], ['Vout', 'write']],
-  src: onGrid(`
+  Uout[o] = U[o] - Bx[o] * (Phi[c.x + c.y * nx] - Phi[c.x - 1 + c.y * nx]) / h;`, `
   if (c.x >= nx || c.y > ny) { return; }
   let o = c.x + c.y * nx;
   if (c.y == 0 || c.y == ny) { Vout[o] = 0.0; return; }
-  Vout[o] = V[o] - By[o] * (Phi[o] - Phi[o - nx]) / h;`),
-};
-KERNELS.addPressure = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['P', 'write'], ['Phi', 'read']],
-  src: onGrid(`
+  Vout[o] = V[o] - By[o] * (Phi[o] - Phi[o - nx]) / h;`, `
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
-  P[o] += Phi[o] / params.stage[variant.stage].dtProj;`),
+  P[o] += Phi[o] / params.stage[variant.stage].dtProj;`]),
 };
 KERNELS.copy = {
   bindings: [['grid', 'grid'], ['Src', 'read'], ['Dst', 'write']],
