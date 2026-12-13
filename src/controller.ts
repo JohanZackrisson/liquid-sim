@@ -31,7 +31,7 @@ export const settings = reactive({
   shafts: 0.2,
   speed: 1,
   /** time-step limits: advective Courant number, and factor on the capillary limit */
-  cfl: 0.3, capf: 1,
+  cfl: 0.5, capf: 1.41,
   running: true,
 });
 

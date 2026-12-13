@@ -40,8 +40,8 @@ export const DEFAULTS: SimParams = {
   pivotY: 0.5,                 // roll pivot height, as a fraction of the tank height
 
   // numerics
-  cfl: 0.3,                    // advective Courant number
-  capf: 1.0,                   // safety factor on the capillary time-step limit
+  cfl: 0.5,                    // advective Courant number (the interface advection needs ≤ 0.5)
+  capf: 1.41,                  // factor on the capillary time-step limit (1.41: Basilisk's limit)
   mgCyclesStage1: 1,           // multigrid V-cycles in the first Runge–Kutta stage
   mgCyclesStage2: 2,           // ... and in the second (final) one
   preSmooth: 2, postSmooth: 2, // red-black Gauss–Seidel sweeps before / after coarse correction

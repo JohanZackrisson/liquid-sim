@@ -108,8 +108,8 @@ function copyProfile() {
         designed for CFL up to 0.5 (OpenFOAM's interFoam uses 0.5); 1.41× on the capillary limit
         matches Basilisk.
       </p>
-      <button @click="settings.cfl = 0.3; settings.capf = 1">Default (0.3, 1×)</button>
-      <button @click="settings.cfl = 0.5; settings.capf = 1.41">Faster (0.5, 1.41×)</button>
+      <button @click="settings.cfl = 0.5; settings.capf = 1.41">Default (0.5, 1.41×)</button>
+      <button @click="settings.cfl = 0.3; settings.capf = 1">Cautious (0.3, 1×)</button>
     </fieldset>
 
     <fieldset>

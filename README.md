@@ -72,8 +72,8 @@ of sway and roll: Euler, centrifugal and Coriolis), on a staggered (MAC) grid:
 **Time step.** Each step is as long as the tightest of three limits allows: the shortest capillary
 wave (√(ρ̄h³/2πσ), times a factor; Basilisk's limit is 1.41× this), explicit viscosity, and the
 advective CFL condition (CFL·h/umax). In violent flow the CFL limit wins, so the step shrinks as
-the liquids speed up. Both factors can be set under *Time step*. On the 4° rocking preset at
-nx 512 (15 s), CFL 0.5 with 1.41× took 34% fewer steps than the default 0.3 with 1×, with the
+the liquids speed up. Both factors can be set under *Time step*; the defaults are CFL 0.5 and 1.41×. On the 4° rocking
+preset at nx 512 (15 s), these took 34% fewer steps than the earlier, more cautious 0.3 with 1×, with the
 same volume conservation, F kept within [0, 1], and kinetic energy and mixing within 2%. CFL 0.8
 took 49% fewer, but F overshot [0, 1] by up to 4%: the interface scheme needs CFL ≤ 0.5.
 
@@ -100,7 +100,7 @@ water and liquid 2 is oil, and `F` is the water fraction of a cell. The header c
 npm test              # everything (about 2 minutes)
 npm run test:unit     # physics helpers only, in Node (under a second)
 npm run test:gpu      # both solvers in headless Chrome
-npm run test:fast-dt  # the same at the longer time steps (CFL 0.5, capillary limit 1.41×)
+npm run test:small-dt # the same at the shorter, more cautious time steps (CFL 0.3, capillary limit 1×)
 npm run test:watch    # re-run the unit tests on every change
 ```
 

@@ -7,7 +7,7 @@ export interface Engine {
   make(opts: Partial<SimParams>): Promise<Solver>;
 }
 
-// VITE_DT_LIMITS="0.5,1.41" runs every GPU test with those time-step limits (CFL number,
+// VITE_DT_LIMITS="0.3,1" runs every GPU test with those time-step limits (CFL number,
 // capillary factor) unless the test sets its own
 const limits = (import.meta.env.VITE_DT_LIMITS as string | undefined)?.split(',').map(Number);
 const withLimits = (opts: Partial<SimParams>): Partial<SimParams> =>
