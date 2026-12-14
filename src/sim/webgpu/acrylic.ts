@@ -17,10 +17,12 @@ struct Ac {
 };
 `;
 
+// The smoothed volume fraction is a half-float texture, so that the rays can read it through the
+// texture unit's bilinear filter (one read instead of four).
 const SMOOTH = AC_STRUCT + `
 @group(0) @binding(0) var<uniform> ac: Ac;
 @group(0) @binding(1) var<storage, read> F: array<f32>;
-@group(0) @binding(2) var<storage, read_write> Fs: array<f32>;
+@group(0) @binding(2) var Fs: texture_storage_2d<rgba16float, write>;
 fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)); return F[q.x + q.y * ac.nx]; }
 @compute @workgroup_size(${WG}, ${WG})
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -31,12 +33,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let w = exp(-f32(i * i + j * j) / 2.0);
     s += w * Fat(c + vec2i(i, j)); ws += w;
   } }
-  Fs[c.x + c.y * ac.nx] = s / ws;
+  textureStore(Fs, c, vec4f(s / ws, 0.0, 0.0, 1.0));
 }`;
 
 const COLUMNS = AC_STRUCT + `
 @group(0) @binding(0) var<uniform> ac: Ac;
-@group(0) @binding(1) var<storage, read> Fs: array<f32>;
+@group(0) @binding(1) var Fs: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> band: array<vec2f>;
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -46,7 +48,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   for (var di = -6; di <= 6; di++) {
     let i = clamp(i0 + di, 0, ac.nx - 1);
     for (var j = 0; j < ac.ny; j++) {
-      let f = Fs[i + j * ac.nx];
+      let f = textureLoad(Fs, vec2i(i, j), 0).r;
       let y = (f32(j) + 0.5) * ac.h;
       if (f < 0.98) { lo = min(lo, y - 2.0 * ac.h); }
       if (f > 0.02) { hi = max(hi, y + 2.0 * ac.h); }
@@ -55,21 +57,61 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   band[i0] = vec2f(lo, hi);
 }`;
 
+// How far a ray can step without meeting the boundary between the liquids (see acDist in
+// ../webgl/acrylic.ts): along the rows, then the columns, which also copy in the column's band.
+const DIST = AC_STRUCT + `
+@group(0) @binding(0) var<uniform> ac: Ac;
+@group(0) @binding(1) var Fs: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> rowDist: array<f32>;
+@group(0) @binding(3) var<storage, read> band: array<vec2f>;
+@group(0) @binding(4) var<storage, read_write> stepInfo: array<vec4f>;
+const R = 16;
+fn Fat(c: vec2i) -> f32 { return textureLoad(Fs, clamp(c, vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)), 0).r; }
+fn column3(x: i32, y: i32) -> vec2f {
+  let a = Fat(vec2i(x, y - 1)); let b = Fat(vec2i(x, y)); let c = Fat(vec2i(x, y + 1));
+  return vec2f(min(min(a, b), c), max(max(a, b), c));
+}
+@compute @workgroup_size(${WG}, ${WG})
+fn rows(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy);
+  if (c.x >= ac.nx || c.y >= ac.ny) { return; }
+  var best = f32(R + 1);
+  var a = column3(c.x - R - 1, c.y); var b = column3(c.x - R, c.y);
+  for (var k = -R; k <= R; k++) {
+    let n = column3(c.x + k + 1, c.y);
+    if (min(min(a.x, b.x), n.x) <= 0.5 && max(max(a.y, b.y), n.y) >= 0.5) { best = min(best, f32(abs(k))); }
+    a = b; b = n;
+  }
+  rowDist[c.x + c.y * ac.nx] = best;
+}
+@compute @workgroup_size(${WG}, ${WG})
+fn cols(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy);
+  if (c.x >= ac.nx || c.y >= ac.ny) { return; }
+  var best = f32(R + 1);
+  for (var k = -R; k <= R; k++) {
+    let y = c.y + k;
+    if (y < 0 || y >= ac.ny) { continue; }
+    best = min(best, max(f32(abs(k)), rowDist[c.x + y * ac.nx]));
+  }
+  stepInfo[c.x + c.y * ac.nx] = vec4f(best, band[c.x], 0.0);
+}`;
+
 const LIGHT = AC_STRUCT + `
 @group(0) @binding(0) var<uniform> ac: Ac;
-@group(0) @binding(1) var<storage, read> Fs: array<f32>;
-@group(0) @binding(2) var<storage, read> band: array<vec2f>;
-@group(0) @binding(3) var<storage, read_write> lightOut: array<vec4f>;
+@group(0) @binding(1) var Fs: texture_2d<f32>;
+@group(0) @binding(2) var smp: sampler;
+@group(0) @binding(3) var<storage, read> stepInfo: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> lightOut: array<vec4f>;
+@group(0) @binding(5) var<storage, read_write> floorTab: array<vec4f>;
 const N_WATER = 1.333;
 const N_ACRYLIC = 1.49;
 const ABSORB = vec3f(40.0, 12.0, 6.0);
-fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)); return Fs[q.x + q.y * ac.nx]; }
-fn Fb(p: vec2f) -> f32 {
-  let q = p / ac.h - 0.5; let i = vec2i(floor(q)); let f = q - vec2f(i);
-  return mix(mix(Fat(i), Fat(i + vec2i(1, 0)), f.x), mix(Fat(i + vec2i(0, 1)), Fat(i + vec2i(1, 1)), f.x), f.y);
-}
+// Fs is filtered by the texture unit (a half-float texture, clamped at the edges)
+fn Fb(p: vec2f) -> f32 { return textureSampleLevel(Fs, smp, p / (ac.h * vec2f(f32(ac.nx), f32(ac.ny))), 0.0).r; }
+// x: how far the ray may step, in cells; yz: the mixing band of the column
+fn stepAt(p: vec2f) -> vec4f { let c = clamp(vec2i(p / ac.h), vec2i(0), vec2i(ac.nx - 1, ac.ny - 1)); return stepInfo[c.x + c.y * ac.nx]; }
 fn gradF(p: vec2f) -> vec2f { let h = ac.h; return vec2f(Fb(p + vec2f(h, 0.0)) - Fb(p - vec2f(h, 0.0)), Fb(p + vec2f(0.0, h)) - Fb(p - vec2f(0.0, h))); }
-fn bandAt(x: f32) -> vec2f { return band[clamp(i32(x / ac.h), 0, ac.nx - 1)]; }
 fn hash1(n: f32) -> f32 { return fract(sin(n * 127.1) * 43758.5453); }
 fn noise1(x: f32) -> f32 { let i = floor(x); let f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)) * 2.0 - 1.0; }
 fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453); }
@@ -98,21 +140,21 @@ fn trace(p0: vec2f, d0: vec2f) -> Ray {
   var lit = vec3f(0.0); var sky = vec3f(0.0);
   var d = d0;
   var p = clamp(p0 + d * h * hash2(p0 + d0), vec2f(1e-5), vec2f(L, Hs) - 1e-5);
-  var water = Fb(p) > 0.5;
+  var f0 = Fb(p);
+  var water = f0 > 0.5;
   var inWater = 0.0; var T = 1.0; var hits = 0;
-  for (var it = 0; it < 400; it++) {
-    let bd = bandAt(p.x);
-    if (!water && p.y > bd.y && d.y > 0.0) {
+  for (var it = 0; it < 150; it++) {
+    var S = stepAt(p);
+    if (!water && p.y > S.z && d.y > 0.0) {
       let s = (Hs - 1e-6 - p.y) / d.y;
       let x = p.x + d.x * s;
-      if (x > 0.0 && x < L) { p = vec2f(x, Hs - 1e-6); }
-    } else if (water && p.y < bd.x - h && d.y > 0.0) {
-      let s = (bd.x - p.y) / d.y;
+      if (x > 0.0 && x < L) { p = vec2f(x, Hs - 1e-6); f0 = Fb(p); S = stepAt(p); }
+    } else if (water && p.y < S.y - h && d.y > 0.0) {
+      let s = (S.y - p.y) / d.y;
       let q = p + d * s;
-      if (q.x > 0.0 && q.x < L) { inWater += s; p = q; }
+      if (q.x > 0.0 && q.x < L) { inWater += s; p = q; f0 = Fb(p); S = stepAt(p); }
     }
-    let f0 = Fb(p);
-    let ds = select(0.5 * h, 1.5 * h, abs(f0 - 0.5) > 0.49);
+    let ds = max(max(0.5, S.x - 1.0), abs(f0 - 0.5) / (0.45 * (abs(d.x) + abs(d.y)))) * h;
     let q = p + d * ds;
     if (q.x <= 0.0 || q.x >= L || q.y <= 0.0 || q.y >= Hs) {
       var tx = 1e9; var ty = 1e9;
@@ -137,6 +179,7 @@ fn trace(p0: vec2f, d0: vec2f) -> Ray {
       if (T < 0.1 || hits >= 4) { break; }
       if (side) { d.x = -d.x; } else { d.y = -d.y; }
       p = clamp(p, vec2f(1e-5), vec2f(L, Hs) - 1e-5);
+      f0 = Fb(p);
       continue;
     }
     let f1 = Fb(q);
@@ -160,19 +203,47 @@ fn trace(p0: vec2f, d0: vec2f) -> Ray {
         if (dot(r, r) < 1e-6) { d = reflect(d, nn); }
         else { d = normalize(r); T *= 1.0 - Rf; water = toWater; }
         p = x + d * 1e-4;
+        f0 = Fb(p);
         continue;
       }
       water = f1 > 0.5;
     }
-    p = q;
+    p = q; f0 = f1;
   }
   return Ray(lit, sky);
+}
+
+fn lampNorm() -> f32 { return (1.0 - ac.fill) * (2.0 * ac.floorSpread) / (2.5066 * ac.lampSigma) * 1.4; }
+// the floor table (see floorTableEntry in ../webgl/acrylic.ts): ac.lw points along the base by
+// ac.floorRays angles
+@compute @workgroup_size(${WG}, ${WG})
+fn table(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy);
+  if (c.x >= ac.lw || c.y >= ac.floorRays) { return; }
+  let xb = (f32(c.x) + 0.5) / f32(ac.lw) * ac.L;
+  let a = ac.floorSpread * ((f32(c.y) + 0.5) / f32(ac.floorRays) * 2.0 - 1.0);
+  let dir = fromUp(a);
+  var v = vec3f(0.0);
+  if (dir.y > 0.05) {
+    let u = dir.x;
+    let n = select(nOil(), N_WATER, Fb(vec2f(xb, 0.5 * ac.h)) > 0.5);
+    let Tb = slab(u, n); let sl = u / n;
+    let r = trace(vec2f(xb, 1e-4), vec2f(sl, sqrt(1.0 - sl * sl)));
+    v = Tb * (lampNorm() * r.lamp + ac.fill * r.sky);
+  }
+  floorTab[c.x + c.y * ac.lw] = vec4f(v, 1.0);
+}
+fn Ftab(c: vec2i) -> vec3f { let q = clamp(c, vec2i(0), vec2i(ac.lw - 1, ac.floorRays - 1)); return floorTab[q.x + q.y * ac.lw].rgb; }
+fn floorTableAt(x0: f32, a: f32) -> vec3f {
+  let q = vec2f(x0 / ac.L, (a / ac.floorSpread + 1.0) * 0.5) * vec2f(f32(ac.lw), f32(ac.floorRays)) - 0.5;
+  let i = vec2i(floor(q)); let f = q - vec2f(i);
+  return mix(mix(Ftab(i), Ftab(i + vec2i(1, 0)), f.x), mix(Ftab(i + vec2i(0, 1)), Ftab(i + vec2i(1, 1)), f.x), f.y);
 }
 
 fn floorLight(xb: f32, z: f32, jit: f32) -> vec3f {
   let W = ac.W; let L = ac.L;
   let P = vec2f(xb, -W) - z * fromUp(0.0);
-  var acc = vec3f(0.0); var skyAcc = vec3f(0.0); var cs = 0.0;
+  var acc = vec3f(0.0); var cs = 0.0;
   for (var k = 0; k < ac.floorRays; k++) {
     let a = ac.floorSpread * ((f32(k) + jit) / f32(ac.floorRays) * 2.0 - 1.0);
     let dir = fromUp(a);
@@ -182,19 +253,15 @@ fn floorLight(xb: f32, z: f32, jit: f32) -> vec3f {
     let u = dir.x; let sa = u / N_ACRYLIC;
     let x0 = P.x + t * dir.x + W * sa / sqrt(1.0 - sa * sa);
     if (x0 > 0.0 && x0 < L) {
-      let n = select(nOil(), N_WATER, Fb(vec2f(x0, 0.5 * ac.h)) > 0.5);
-      let Tb = slab(u, n); let sl = u / n;
-      let r = trace(vec2f(x0, 1e-4), vec2f(sl, sqrt(1.0 - sl * sl)));
-      acc += wt * Tb * r.lamp; skyAcc += wt * Tb * r.sky;
+      acc += wt * floorTableAt(x0, a);
     } else if (x0 > -W && x0 < L + W) {
       let Ta = slab(u, 1.0); let Tt = Ta * Ta;
       let co = sqrt(1.0 - u * u);
-      let l = vec3f(0.5 * (lamp(toLab(vec2f(u, co))) + lamp(toLab(vec2f(-u, co)))));
-      acc += wt * Tt * l; skyAcc += wt * Tt * vec3f(1.0);
+      let l = 0.5 * (lamp(toLab(vec2f(u, co))) + lamp(toLab(vec2f(-u, co))));
+      acc += wt * Tt * vec3f(lampNorm() * l + ac.fill);
     }
   }
-  let lampLight = acc / cs * (2.0 * ac.floorSpread) / (2.5066 * ac.lampSigma) * 1.4;
-  return mix(lampLight, skyAcc / cs, ac.fill);
+  return acc / cs;
 }
 
 @compute @workgroup_size(${WG}, ${WG})
@@ -342,24 +409,34 @@ function pack(values: (number | { float: number })[]): ArrayBuffer {
 /** Pipelines are made once per device; buffers and bind groups once per grid (see attach). */
 export class AcrylicRenderer {
   private readonly dev: GPUDevice;
-  private readonly pipes: Record<'smooth' | 'columns' | 'light' | 'soften', GPUComputePipeline>;
+  private readonly pipes: Record<'smooth' | 'columns' | 'rows' | 'cols' | 'table' | 'light' | 'soften', GPUComputePipeline>;
   private readonly shade: GPURenderPipeline;
-  private buffers: GPUBuffer[] = [];
-  private groups: { smooth: GPUBindGroup; columns: GPUBindGroup; light: GPUBindGroup; softX: GPUBindGroup; softY: GPUBindGroup; shade: GPUBindGroup } | null = null;
+  private readonly sampler: GPUSampler;
+  private buffers: (GPUBuffer | GPUTexture)[] = [];
+  private groups: Record<'smooth' | 'columns' | 'rows' | 'cols' | 'table' | 'light' | 'softX' | 'softY' | 'shade', GPUBindGroup> | null = null;
   private acUniform: GPUBuffer | null = null;
   private viewUniform: GPUBuffer | null = null;
   private nx = 0; private ny = 0; private lw = 0; private lh = 0;
 
   constructor(dev: GPUDevice, format: GPUTextureFormat) {
     this.dev = dev;
-    const compute = (code: string, label: string) => {
-      const module = dev.createShaderModule({ code, label });
-      module.getCompilationInfo().then(info => {
-        for (const m of info.messages) if (m.type === 'error') console.error(label, m.lineNum, m.message);
-      });
-      return dev.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' }, label });
+    const modules: Record<string, GPUShaderModule> = {};
+    const compute = (code: string, label: string, entryPoint = 'main') => {
+      let module = modules[label];
+      if (!module) {
+        module = modules[label] = dev.createShaderModule({ code, label });
+        module.getCompilationInfo().then(info => {
+          for (const m of info.messages) if (m.type === 'error') console.error(label, m.lineNum, m.message);
+        });
+      }
+      return dev.createComputePipeline({ layout: 'auto', compute: { module, entryPoint }, label: label + '.' + entryPoint });
     };
-    this.pipes = { smooth: compute(SMOOTH, 'acSmooth'), columns: compute(COLUMNS, 'acColumns'), light: compute(LIGHT, 'acLight'), soften: compute(SOFTEN, 'acSoften') };
+    this.pipes = {
+      smooth: compute(SMOOTH, 'acSmooth'), columns: compute(COLUMNS, 'acColumns'),
+      rows: compute(DIST, 'acDist', 'rows'), cols: compute(DIST, 'acDist', 'cols'),
+      table: compute(LIGHT, 'acLight', 'table'), light: compute(LIGHT, 'acLight'), soften: compute(SOFTEN, 'acSoften'),
+    };
+    this.sampler = dev.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     const module = dev.createShaderModule({ code: SHADE, label: 'acShade' });
     this.shade = dev.createRenderPipeline({
       layout: 'auto',
@@ -376,20 +453,30 @@ export class AcrylicRenderer {
     const [lw, lh] = lightGridSize(nx, ny);
     Object.assign(this, { nx, ny, lw, lh });
     const buf = (bytes: number, usage: number) => { const b = dev.createBuffer({ size: Math.max(16, bytes), usage }); this.buffers.push(b); return b; };
-    const Fs = buf(nx * ny * 4, S), band = buf(nx * 8, S), rows = lh + ACRYLIC.floorRows, light = buf(lw * rows * 16, S), tmp = buf(lw * rows * 16, S), soft = buf(lw * rows * 16, S);
+    const Fs = dev.createTexture({ size: [nx, ny], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+    this.buffers.push(Fs);
+    const band = buf(nx * 8, S), rowDist = buf(nx * ny * 4, S), stepInfo = buf(nx * ny * 16, S), floorTab = buf(lw * ACRYLIC.floorRays * 16, S);
+    const rows = lh + ACRYLIC.floorRows, light = buf(lw * rows * 16, S), tmp = buf(lw * rows * 16, S), soft = buf(lw * rows * 16, S);
     this.acUniform = buf(96, U);
     this.viewUniform = buf(96, U);
     const dirX = buf(16, U), dirY = buf(16, U);
     dev.queue.writeBuffer(dirX, 0, new Int32Array([1, 0, 0, 0]));
     dev.queue.writeBuffer(dirY, 0, new Int32Array([0, 1, 0, 0]));
-    const group = (pipe: GPUComputePipeline | GPURenderPipeline, list: GPUBuffer[]) => dev.createBindGroup({
-      layout: pipe.getBindGroupLayout(0), entries: list.map((buffer, binding) => ({ binding, resource: { buffer } })),
+    // entries by binding; null for one the entry point does not use
+    const group = (pipe: GPUComputePipeline | GPURenderPipeline, list: (GPUBuffer | GPUTexture | GPUSampler | null)[]) => dev.createBindGroup({
+      layout: pipe.getBindGroupLayout(0),
+      entries: list.flatMap((r, binding) => r === null ? [] : [{
+        binding, resource: r instanceof GPUBuffer ? { buffer: r } : r instanceof GPUTexture ? r.createView() : r,
+      }]),
     });
-    const ac = this.acUniform;
+    const ac = this.acUniform, smp = this.sampler;
     this.groups = {
       smooth: group(this.pipes.smooth, [ac, F, Fs]),
       columns: group(this.pipes.columns, [ac, Fs, band]),
-      light: group(this.pipes.light, [ac, Fs, band, light]),
+      rows: group(this.pipes.rows, [ac, Fs, rowDist]),
+      cols: group(this.pipes.cols, [ac, null, rowDist, band, stepInfo]),
+      table: group(this.pipes.table, [ac, Fs, smp, stepInfo, null, floorTab]),
+      light: group(this.pipes.light, [ac, Fs, smp, stepInfo, light, floorTab]),
       softX: group(this.pipes.soften, [ac, dirX, light, tmp]),
       softY: group(this.pipes.soften, [ac, dirY, tmp, soft]),
       shade: group(this.shade, [this.viewUniform, F, soft]),
@@ -427,6 +514,9 @@ export class AcrylicRenderer {
     const G = this.groups, wl = Math.ceil(this.lw / WG), hl = Math.ceil((this.lh + ACRYLIC.floorRows) / WG);
     run(this.pipes.smooth, G.smooth, Math.ceil(this.nx / WG), Math.ceil(this.ny / WG));
     run(this.pipes.columns, G.columns, Math.ceil(this.nx / 64));
+    run(this.pipes.rows, G.rows, Math.ceil(this.nx / WG), Math.ceil(this.ny / WG));
+    run(this.pipes.cols, G.cols, Math.ceil(this.nx / WG), Math.ceil(this.ny / WG));
+    run(this.pipes.table, G.table, wl, Math.ceil(ACRYLIC.floorRays / WG));
     run(this.pipes.light, G.light, wl, hl);
     run(this.pipes.soften, G.softX, wl, hl);
     run(this.pipes.soften, G.softY, wl, hl);

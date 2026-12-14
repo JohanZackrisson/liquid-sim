@@ -97,6 +97,17 @@ enter under a side wall are piped up it by total internal reflection. Where the 
 into caustics; drops and overhangs cast shadows. Fine capillary ripples the grid cannot resolve are
 added to the boundary normal in this pass only. See `src/sim/acrylic.ts`.
 
+The light pass is most of the frame, so it is kept lean: rays cross clear liquid in long steps,
+as far as a per-cell distance to the boundary allows, and take half-cell steps only next to it;
+they read the smoothed volume fraction through the texture unit's bilinear filter, and the step
+distance and the mixing band with one more read; the floor's rays are traced once per point of the
+base and angle, not once per floor point; and a ray gives up after 150 steps. On a turbulent scene
+(rolled-up billows and 90 drops, 512 × 128) this made the pass 3× faster on SwiftShader, and the
+steps of the slowest of each 32 rays (what a GPU waits for) fell from 182 to 82, each with 2
+texture reads instead of 9; the picture changed by 0.13 of an 8-bit level on average. `npx vitest
+run --project gpu tests/gpu/acrylic-bench.test.ts` with `VITE_ACRYLIC_BENCH=1` times it (see the
+file).
+
 Both engines do the same arithmetic in the same order, except for the coarsest multigrid level
 (see above), where the results differ only by the solver tolerance and the pressure by a constant. Units are SI. In the code, liquid 1 is
 water and liquid 2 is oil, and `F` is the water fraction of a cell. The header comment of
@@ -125,7 +136,8 @@ machine. Set `HARDWARE_GPU=1` to run them on the graphics card instead.
 | `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
 | `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory (slightly slower, from viscosity) and decays slowly |
 | `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields (pressure up to a constant) after 300 steps of violent forcing |
-| `tests/gpu/acrylic.test.ts` | the traced light fades with depth in the dye (within Beer–Lambert) and is bent by a drop; the floor is blue under the water and white (piped, with Fresnel losses) under the walls; WebGL2 and WebGPU draw the same acrylic picture |
+| `tests/gpu/acrylic.test.ts` | the traced light fades with depth in the dye (within Beer–Lambert) and is bent by a drop; the floor is blue under the water and white (piped, with Fresnel losses) under the walls; the step field matches a brute-force distance to the boundary; WebGL2 and WebGPU draw the same acrylic picture |
+| `tests/gpu/acrylic-bench.test.ts` | (skipped unless `VITE_ACRYLIC_BENCH` is set) times the acrylic look on a turbulent scene, per pass on WebGL2, and compares the picture with a saved reference |
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
 
 The tests were checked against deliberate mistakes: removing the conservative dilation term,

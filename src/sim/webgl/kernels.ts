@@ -9,7 +9,7 @@ export interface Texture {
   fb: WebGLFramebuffer;
   w: number;
   h: number;
-  format: 'R' | 'RGBA';
+  format: 'R' | 'RGBA' | 'R16F';
 }
 
 export type UniformValue = number | number[] | Texture;
@@ -63,12 +63,13 @@ export class GLKernels {
     this.programs[name] = { program: p, uniforms };
   }
 
-  texture(w: number, h: number, format: 'R' | 'RGBA' = 'R'): Texture {
+  /** R16F is a half-float texture read with linear filtering (WebGL2 can always filter it). */
+  texture(w: number, h: number, format: 'R' | 'RGBA' | 'R16F' = 'R'): Texture {
     const gl = this.gl, tex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    const rgba = format === 'RGBA';
-    gl.texImage2D(gl.TEXTURE_2D, 0, rgba ? gl.RGBA32F : gl.R32F, w, h, 0, rgba ? gl.RGBA : gl.RED, gl.FLOAT, null);
-    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+    const rgba = format === 'RGBA', half = format === 'R16F', filter = half ? gl.LINEAR : gl.NEAREST;
+    gl.texImage2D(gl.TEXTURE_2D, 0, rgba ? gl.RGBA32F : half ? gl.R16F : gl.R32F, w, h, 0, rgba ? gl.RGBA : gl.RED, half ? gl.HALF_FLOAT : gl.FLOAT, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter],
                           [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
       gl.texParameteri(gl.TEXTURE_2D, k, v);
     }
@@ -88,6 +89,7 @@ export class GLKernels {
   upload(T: Texture, data: Float32Array): void {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, T.tex);
+    if (T.format === 'R16F') throw new Error('upload: R16F textures are written by shaders only');
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, T.w, T.h, T.format === 'R' ? gl.RED : gl.RGBA, gl.FLOAT, data);
   }
 
@@ -141,7 +143,7 @@ export class GLKernels {
   read(T: Texture): Float32Array {
     const gl = this.gl;
     let src = T;
-    if (T.format === 'R') {   // readPixels can only read RGBA float targets
+    if (T.format !== 'RGBA') {   // readPixels can only read RGBA float targets
       const key = T.w + 'x' + T.h;
       src = this.rgbaCopies[key] ??= this.texture(T.w, T.h, 'RGBA');
       this.run('copyRGBA', src, { N: [T.w, T.h], tIn: T });
