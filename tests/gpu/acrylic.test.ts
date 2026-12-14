@@ -66,6 +66,35 @@ it.skipIf(!engines[0].available)('lamp light fades with depth in the dyed water 
   expect(wall.r).toBeGreaterThan(3 * under.r);
 });
 
+it.skipIf(!engines[0].available)('the step field lets rays skip only liquid the boundary does not pass through', () => {
+  const { sim } = glSim();
+  sim.render(view('acrylic'));
+  const A = (sim as unknown as { acrylic: Record<'Fs' | 'dist' | 'band', Parameters<typeof sim.k.read>[0]> }).acrylic;
+  const nx = sim.nx, ny = sim.ny, Fs = sim.k.read(A.Fs), step = sim.k.read(A.dist), band = sim.k.read(A.band);
+  const f = (i: number, j: number) => Fs[4 * (Math.min(Math.max(i, 0), nx - 1) + Math.min(Math.max(j, 0), ny - 1) * nx)];
+  // cells within half a cell of the boundary (Fs = ½ somewhere in their 3×3 neighbourhood) ...
+  const near: boolean[] = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let lo = 1, hi = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { lo = Math.min(lo, f(i + a, j + b)); hi = Math.max(hi, f(i + a, j + b)); }
+    near.push(lo <= 0.5 && hi >= 0.5);
+  }
+  // ... and the Chebyshev distance to the nearest of them, capped at 17, by brute force
+  let checked = 0;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let D = 17;
+    for (let b = -16; b <= 16; b++) for (let a = -16; a <= 16; a++) {
+      const x = i + a, y = j + b;
+      if (x >= 0 && y >= 0 && x < nx && y < ny && near[x + y * nx]) D = Math.min(D, Math.max(Math.abs(a), Math.abs(b)));
+    }
+    const k = 4 * (i + j * nx);
+    expect(step[k], `cell ${i},${j}`).toBe(D);
+    expect([step[k + 1], step[k + 2]]).toEqual([band[4 * i], band[4 * i + 1]]);
+    if (D > 1) checked++;
+  }
+  expect(checked).toBeGreaterThan(nx * ny / 2);   // most of the tank is clear liquid
+});
+
 it.skipIf(!engines.every(e => e.available))('WebGL2 and WebGPU draw the same acrylic picture', async () => {
   for (const look of ['acrylic', 'acrylic-dark'] as const) {
     const { sim, gl } = glSim();

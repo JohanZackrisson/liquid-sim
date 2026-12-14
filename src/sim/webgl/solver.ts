@@ -57,7 +57,7 @@ export class WebGLSim implements Solver {
   levels: Level[] = [];
   reduction: Texture[] = [];
   /** textures of the acrylic look, made on first use after each reset */
-  private acrylic: { Fs: Texture; band: Texture; light: Texture; tmp: Texture; soft: Texture } | null = null;
+  private acrylic: { Fs: Texture; band: Texture; dist: Texture; dtmp: Texture; floor: Texture; light: Texture; tmp: Texture; soft: Texture } | null = null;
 
   /** speed used for the CFL limit (with a safety margin when it comes from an old reading) */
   private umax = 0;
@@ -310,18 +310,24 @@ export class WebGLSim implements Solver {
     const k = this.k, N = this.gridSize, h = this.h, p = this.p;
     const [lw, lh] = lightGridSize(this.nx, this.ny), fr = ACRYLIC.floorRows;
     const A = this.acrylic ??= {
-      Fs: k.texture(this.nx, this.ny), band: k.texture(this.nx, 1, 'RGBA'),
+      Fs: k.texture(this.nx, this.ny, 'R16F'), band: k.texture(this.nx, 1, 'RGBA'),
+      dist: k.texture(this.nx, this.ny, 'RGBA'), dtmp: k.texture(this.nx, this.ny), floor: k.texture(lw, ACRYLIC.floorRays, 'RGBA'),
       light: k.texture(lw, lh + fr, 'RGBA'), tmp: k.texture(lw, lh + fr, 'RGBA'), soft: k.texture(lw, lh + fr, 'RGBA'),
     };
     const sres = [lw, lh + fr], lres = [lw, lh];
     const floorU = { floorRows: fr, floorDepth: ACRYLIC.floorDepth, floorMargin: ACRYLIC.floorMargin };
     k.run('acSmooth', A.Fs, { tF: this.F[0], N });
     k.run('acColumns', A.band, { tFs: A.Fs, N, h });
-    k.run('acLight', A.light, {
-      tFs: A.Fs, tCols: A.band, N, h, L: p.L, Hs: this.Hs, th: o.th, time: this.time, W: ACRYLIC.wall * p.L, lres,
+    k.run('acDist', A.dtmp, { tSrc: A.Fs, N, stage: 0 });
+    k.run('acDist', A.dist, { tSrc: A.dtmp, tCols: A.band, N, stage: 1 });
+    const lightU = {
+      tFs: A.Fs, tStep: A.dist, N, h, L: p.L, Hs: this.Hs, th: o.th, time: this.time, W: ACRYLIC.wall * p.L, lres,
       lampSigma: ACRYLIC.lampSigma, spread: ACRYLIC.spread, boost: ACRYLIC.refractionBoost, ripple: ACRYLIC.ripple, fill: ACRYLIC.fill, rays: ACRYLIC.rays,
-      floorRays: ACRYLIC.floorRays, floorSpread: ACRYLIC.floorSpread, ...floorU,
-    });
+      floorRays: ACRYLIC.floorRays, floorSpread: ACRYLIC.floorSpread, fres: [A.floor.w, A.floor.h], ...floorU,
+    };
+    // the floor table first (tFloor is unused there, but must not be the texture being drawn)
+    k.run('acLight', A.floor, { ...lightU, tFloor: A.light, tableMode: 1 });
+    k.run('acLight', A.light, { ...lightU, tFloor: A.floor, tableMode: 0 });
     k.run('acSoften', A.tmp, { tSrc: A.light, dir: [1, 0], sres, sigma: ACRYLIC.soften, split: lh });
     k.run('acSoften', A.soft, { tSrc: A.tmp, dir: [0, 1], sres, sigma: ACRYLIC.soften, split: lh });
     const dark = o.look === 'acrylic-dark';

@@ -2,8 +2,12 @@
 // dyed water and clear oil, lit by a lamp above the tank.
 //
 // The lighting is computed every frame in three steps:
-//   1. smooth the volume fraction a little, so interface normals are not stair-stepped, and find
+//   1. smooth the volume fraction a little, so interface normals are not stair-stepped (into a
+//      half-float texture, which the rays read through the texture unit's bilinear filter); find
 //      per column the band of rows where the two liquids mix (rays skip straight through the rest);
+//      and per cell how far a ray can go without meeting the oil/water boundary (the Chebyshev
+//      distance to the nearest cell it passes within half a cell of), so that rays cross clear
+//      liquid in long steps and take half-cell steps only next to the boundary;
 //   2. for each texel of a light texture, trace `rays` rays back towards the lamp: each ray bends at
 //      the oil/water boundary (Snell's law, Fresnel loss, total internal reflection) and is absorbed
 //      by the blue dye. Where it meets the acrylic (lid, side walls or base) it splits: the part the
@@ -14,11 +18,15 @@
 //      into caustics, and under drops and overhangs it is shadowed. (Lamp light that enters through
 //      a side wall arrives at grazing incidence and is mostly reflected: a separate fan of rays for
 //      it changed the picture by under 1/255 on average and tripled the cost, so it is left out.)
-//      A ray stops after its fourth meeting with the acrylic, or when under 10% of it is left;
-//      extra rows of the same texture hold the floor under the tank: from each floor point a fan of
-//      rays goes up, refracts into the base (air → acrylic → liquid) and is traced on, and rays that
-//      enter under a side wall are piped up inside the acrylic by total internal reflection and
-//      leave through the top of the wall;
+//      A ray stops after its fourth meeting with the acrylic, when under 10% of it is left, or after
+//      150 steps (only rays trapped by total internal reflection get that far, and they carry next
+//      to no light out); extra rows of the same texture hold the floor under the tank: from each
+//      floor point a fan of rays goes up, refracts into the base (air → acrylic → liquid) and is
+//      traced on, and rays that enter under a side wall are piped up inside the acrylic by total
+//      internal reflection and leave through the top of the wall. The rays from all floor points
+//      that enter the tank at the same point of the base, at the same angle, carry the same light,
+//      so they are traced once, into a table of (point along the base) × (angle), which the floor
+//      points then read;
 //   3. blur that texture very slightly, then shade every pixel: the backdrop seen through the
 //      liquids (Beer-Lambert) plus the lamp light scattered by the dye, and a thin meniscus line.
 

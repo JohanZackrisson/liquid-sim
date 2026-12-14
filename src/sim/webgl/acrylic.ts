@@ -44,21 +44,63 @@ void main(){
 }`;
 
 /**
+ * How far a ray can step without meeting the boundary between the liquids. Between cell centres
+ * the volume fraction is interpolated from the four nearest cells, so the boundary (Fs = ½) can
+ * only pass within half a cell of a cell whose 3×3 neighbourhood holds values on both sides of ½.
+ * Stage 0 gives, along each row, the distance in cells to the nearest such cell (capped at 17); 
+ * stage 1 turns that into the Chebyshev distance D, so that a ray in a cell with D ≥ 2 can move
+ * (D − 1) cells in any direction without crossing the boundary. Stage 1 also copies the column's
+ * mixing band (acColumns) into g and b, so that the ray reads both with one fetch.
+ */
+const acDist = HEAD + `
+uniform sampler2D tSrc, tCols; uniform ivec2 N; uniform int stage;
+out vec4 o;
+const int R = 16;
+float F(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tSrc,c,0).r; }
+// lowest and highest value in cells (x, y−1 … y+1)
+vec2 column3(int x, int y){
+  float a = F(ivec2(x, y-1)), b = F(ivec2(x, y)), c = F(ivec2(x, y+1));
+  return vec2(min(min(a, b), c), max(max(a, b), c));
+}
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float best = float(R + 1);
+  if (stage == 0) {
+    vec2 a = column3(c.x - R - 1, c.y), b = column3(c.x - R, c.y);
+    for (int k = -R; k <= R; k++) {
+      vec2 n = column3(c.x + k + 1, c.y);
+      if (min(min(a.x, b.x), n.x) <= 0.5 && max(max(a.y, b.y), n.y) >= 0.5) best = min(best, float(abs(k)));
+      a = b; b = n;
+    }
+    o = vec4(best, 0, 0, 1);
+    return;
+  }
+  for (int k = -R; k <= R; k++) {
+    ivec2 q = c + ivec2(0, k);
+    if (q.y < 0 || q.y >= N.y) continue;
+    best = min(best, max(float(abs(k)), texelFetch(tSrc, q, 0).r));
+  }
+  o = vec4(best, texelFetch(tCols, ivec2(c.x, 0), 0).rg, 1);
+}`;
+
+/**
  * Light arriving at each texel from the lamp, traced back through the liquids (tank frame). Rows
  * from lres.y up hold the floor under the tank instead (see ../acrylic.ts).
  */
 const acLight = HEAD + `
-uniform sampler2D tFs, tCols; uniform ivec2 N; uniform float h, L, Hs, th, time, W;
+uniform sampler2D tFs, tStep, tFloor; uniform ivec2 N; uniform float h, L, Hs, th, time, W;
 uniform vec2 lres; uniform float lampSigma, spread, boost, ripple, fill; uniform int rays;
 uniform int floorRows, floorRays; uniform float floorDepth, floorMargin, floorSpread;
+uniform int tableMode;    // 1: this pass fills the floor table (see floorTableEntry)
+uniform vec2 fres;        // floor table size
 out vec4 o;
 const float N_WATER = 1.333, N_ACRYLIC = 1.49;
 const vec3 ABSORB = vec3(40.0, 12.0, 6.0);    // dye absorption (1/m): red is absorbed most
-float F(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tFs,c,0).r; }
-float Fb(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
-  return mix(mix(F(i),F(i+ivec2(1,0)),f.x), mix(F(i+ivec2(0,1)),F(i+ivec2(1,1)),f.x), f.y); }
+// tFs is filtered by the texture unit (a half-float texture, clamped at the edges)
+float Fb(vec2 p){ return textureLod(tFs, p/(h*vec2(N)), 0.0).r; }
 vec2 gradF(vec2 p){ return vec2(Fb(p+vec2(h,0))-Fb(p-vec2(h,0)), Fb(p+vec2(0,h))-Fb(p-vec2(0,h))); }
-vec2 band(float x){ return texelFetch(tCols, ivec2(clamp(int(x/h), 0, N.x-1), 0), 0).rg; }
+// r: how far the ray may step, in cells; gb: the mixing band of the column (see acDist)
+vec4 stepInfo(vec2 p){ return texelFetch(tStep, clamp(ivec2(p/h), ivec2(0), N-1), 0); }
 float hash1(float n){ return fract(sin(n*127.1)*43758.5453); }
 float noise1(float x){ float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i+1.0), f*f*(3.0-2.0*f))*2.0 - 1.0; }
 float hash2(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
@@ -90,22 +132,28 @@ vec3 trace(vec2 p, vec2 d, out vec3 sky){
   float no = nOil();
   p += d*h*hash2(p + d);                      // jitter the start to hide stepping patterns
   p = clamp(p, vec2(1e-5), vec2(L, Hs) - 1e-5);
-  bool water = Fb(p) > 0.5;
+  float f0 = Fb(p);                           // the volume fraction at p, kept up to date
+  bool water = f0 > 0.5;
   float inWater = 0.0, T = 1.0;               // path length in water; share of the light left
   int hits = 0;                               // times it has met the acrylic
-  for (int i = 0; i < 400; i++) {
-    vec2 bd = band(p.x);
-    if (!water && p.y > bd.y && d.y > 0.0) {             // nothing but oil above: straight to the lid
+  // (the old fixed step of half a cell near the boundary took up to 400 steps; skipping clear liquid
+  // covers the same path in far fewer, and the rare longer paths, rays trapped by total internal
+  // reflection, carry next to no light out)
+  for (int i = 0; i < 150; i++) {
+    vec4 S = stepInfo(p);
+    if (!water && p.y > S.b && d.y > 0.0) {              // nothing but oil above: straight to the lid
       float s = (Hs - 1e-6 - p.y)/d.y;
       float x = p.x + d.x*s;
-      if (x > 0.0 && x < L) p.y = Hs - 1e-6, p.x = x;
-    } else if (water && p.y < bd.x - h && d.y > 0.0) {   // nothing but water up to the band: jump
-      float s = (bd.x - p.y)/d.y;
+      if (x > 0.0 && x < L) { p.y = Hs - 1e-6; p.x = x; f0 = Fb(p); S = stepInfo(p); }
+    } else if (water && p.y < S.g - h && d.y > 0.0) {    // nothing but water up to the band: jump
+      float s = (S.g - p.y)/d.y;
       vec2 q = p + d*s;
-      if (q.x > 0.0 && q.x < L) { inWater += s; p = q; }
+      if (q.x > 0.0 && q.x < L) { inWater += s; p = q; f0 = Fb(p); S = stepInfo(p); }
     }
-    float f0 = Fb(p);
-    float ds = abs(f0 - 0.5) > 0.49 ? 1.5*h : 0.5*h;
+    // as far as the boundary allows: past clear liquid (see acDist), and close to it as far as
+    // the volume fraction can change, given that the 5×5 smoothing (acSmooth) lets it change by
+    // at most 0.403 from one cell to the next; but at least half a cell, as before
+    float ds = max(max(0.5, S.r - 1.0), abs(f0 - 0.5)/(0.45*(abs(d.x) + abs(d.y))))*h;
     vec2 q = p + d*ds;
     if (q.x <= 0.0 || q.x >= L || q.y <= 0.0 || q.y >= Hs) {   // reaches the acrylic
       float tx = d.x > 0.0 ? (L - p.x)/d.x : d.x < 0.0 ? -p.x/d.x : 1e9;
@@ -128,6 +176,7 @@ vec3 trace(vec2 p, vec2 d, out vec3 sky){
       if (T < 0.1 || ++hits >= 4) break;  // weak or many-times reflected light is not worth tracing
       if (side) d.x = -d.x; else d.y = -d.y;
       p = clamp(p, vec2(1e-5), vec2(L, Hs) - 1e-5);
+      f0 = Fb(p);
       continue;
     }
     float f1 = Fb(q);
@@ -150,11 +199,12 @@ vec3 trace(vec2 p, vec2 d, out vec3 sky){
         if (dot(r, r) < 1e-6) d = reflect(d, nn);        // total internal reflection
         else { d = normalize(r); T *= 1.0 - Rf; water = toWater; }
         p = x + d*1e-4;
+        f0 = Fb(p);
         continue;
       }
       water = f1 > 0.5;
     }
-    p = q;
+    p = q; f0 = f1;
   }
   return lit;
 }
@@ -162,11 +212,31 @@ vec3 trace(vec2 p, vec2 d, out vec3 sky){
 // a direction at angle a from lab "up", in the tank frame
 vec2 fromUp(float a){ float c = cos(th), s = sin(th); return vec2(c*sin(a) + s*cos(a), -s*sin(a) + c*cos(a)); }
 
+// lamp light (the sky's share mixed in) per unit of a ray's own light, as in main
+float lampNorm(float spreadA){ return (1.0 - fill)*(2.0*spreadA)/(2.5066*lampSigma)*1.4; }
+
+// The floor table: for a point xb along the inner face of the base and a ray that left the floor
+// at lab angle a (row), the light that ray brings down out of the tank, through the base (Tb), with
+// the sky's share mixed in. Every floor point looks it up instead of tracing its own rays.
+vec3 floorTableEntry(float xb, float a){
+  vec2 dir = fromUp(a);
+  if (dir.y <= 0.05) return vec3(0.0);
+  float u = dir.x;
+  float n = Fb(vec2(xb, 0.5*h)) > 0.5 ? N_WATER : nOil();
+  float Tb = slab(u, n), sl = u/n;
+  vec3 sky, l = trace(vec2(xb, 1e-4), vec2(sl, sqrt(1.0 - sl*sl)), sky);
+  return Tb*(lampNorm(floorSpread)*l + fill*sky);
+}
+vec3 Ftab(ivec2 c){ c = clamp(c, ivec2(0), ivec2(fres) - 1); return texelFetch(tFloor, c, 0).rgb; }
+vec3 floorTable(float x0, float a){
+  vec2 q = vec2(x0/L, (a/floorSpread + 1.0)*0.5)*fres - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
+  return mix(mix(Ftab(i),Ftab(i+ivec2(1,0)),f.x), mix(Ftab(i+ivec2(0,1)),Ftab(i+ivec2(1,1)),f.x), f.y); }
+
 // light on the floor at x (tank frame, along the base), z below the base's outer face (lab vertical)
 vec3 floorLight(float xb, float z, float jit){
   vec2 up = fromUp(0.0);
   vec2 P = vec2(xb, -W) - z*up;
-  vec3 acc = vec3(0.0), skyAcc = vec3(0.0), sky; float cs = 0.0;
+  vec3 acc = vec3(0.0); float cs = 0.0;
   for (int k = 0; k < 256; k++) {
     if (k >= floorRays) break;
     float a = floorSpread*((float(k) + jit)/float(floorRays)*2.0 - 1.0);
@@ -177,25 +247,26 @@ vec3 floorLight(float xb, float z, float jit){
     float u = dir.x, sa = u/N_ACRYLIC;
     float x0 = P.x + t*dir.x + W*sa/sqrt(1.0 - sa*sa);   // where it comes out of the base into the tank
     if (x0 > 0.0 && x0 < L) {                              // up through the base into the liquids
-      float n = Fb(vec2(x0, 0.5*h)) > 0.5 ? N_WATER : nOil();
-      float Tb = slab(u, n), sl = u/n;
-      vec3 l = trace(vec2(x0, 1e-4), vec2(sl, sqrt(1.0 - sl*sl)), sky);
-      acc += wt*Tb*l; skyAcc += wt*Tb*sky;
+      acc += wt*floorTable(x0, a);
     } else if (x0 > -W && x0 < L + W) {                    // into the bottom of a side wall
       // carried up the wall by total internal reflection (the wall is tall, so the light leaves
       // through its top face as often tilted one way as the other)
       float Ta = slab(u, 1.0), Tt = Ta*Ta;
       float co = sqrt(1.0 - u*u);
-      vec3 l = vec3(0.5*(lamp(toLab(vec2(u, co))) + lamp(toLab(vec2(-u, co)))));
-      acc += wt*Tt*l; skyAcc += wt*Tt*vec3(1.0);
+      float l = 0.5*(lamp(toLab(vec2(u, co))) + lamp(toLab(vec2(-u, co))));
+      acc += wt*Tt*vec3(lampNorm(floorSpread)*l + fill);
     }
   }
-  vec3 lampLight = acc/cs*(2.0*floorSpread)/(2.5066*lampSigma)*1.4;
-  return mix(lampLight, skyAcc/cs, fill);
+  return acc/cs;
 }
 
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
+  if (tableMode == 1) {                                   // the floor table
+    float xb = gl_FragCoord.x/fres.x*L, a = floorSpread*(gl_FragCoord.y/fres.y*2.0 - 1.0);
+    o = vec4(floorTableEntry(xb, a), 1.0);
+    return;
+  }
   if (c.y >= int(lres.y)) {                                // a floor row
     float fx = (gl_FragCoord.x/lres.x)*(L + 2.0*floorMargin*L) - floorMargin*L;
     float z = (float(c.y - int(lres.y)) + 0.5)/float(floorRows)*floorDepth*L;
@@ -308,4 +379,4 @@ void main(){
   o = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0/1.15)), 1);
 }`;
 
-export const ACRYLIC_SHADERS: Record<string, string> = { acSmooth, acColumns, acLight, acSoften, acShade };
+export const ACRYLIC_SHADERS: Record<string, string> = { acSmooth, acColumns, acDist, acLight, acSoften, acShade };
