@@ -20,6 +20,19 @@ npm run typecheck  # type-check only
 `dist/index.html` is a single file with everything inlined, so it can be opened straight from
 disk or sent to someone. Add `#webgl` to the address to force the WebGL2 engine.
 
+### On a phone or tablet
+
+Devices with motion sensors get a **Phone tilt** button: the tank then behaves as if it were inside
+the device. It is drawn still on the screen while the measured gravity direction (and, with
+"Tilt and shake", the device's own acceleration) drives the liquids, so tilting the phone makes
+them run downhill and stay level with the real world. iPhone and iPad ask for motion access the
+first time. Motion sensors only work on an `https://` page.
+
+Full screen on a phone shows the tank sideways. Android browsers lock the screen in landscape
+there (the Screen Orientation API only allows a lock in full screen). Safari on iPhone and iPad
+cannot lock the orientation; with the phone's own rotation lock on, full screen turns the tank
+sideways with CSS instead.
+
 ## Project layout
 
 ```
@@ -30,8 +43,10 @@ src/
   style.css                 page styles
   controller.ts             runs the simulation for the page: engine choice, main loop,
                             settings → solver, statistics for the read-outs, profiling
+  deviceTilt.ts             phone tilt: motion sensors → target tank angle and shaking
   composables/
-    useFullScreen.ts        full screen, with a fill-the-window fallback for iPhone Safari
+    useFullScreen.ts        full screen, with a fill-the-window fallback for iPhone Safari,
+                            and landscape (orientation lock, or CSS rotation) on phones
   components/
     SimulationStage.vue     canvas, full-screen button, read-outs
     ControlPanel.vue        all controls
@@ -42,6 +57,7 @@ src/
     index.ts                everything the solver exports
     types.ts                the Solver interface both engines implement
     physics.ts              parameters, tank motion, time-step limit, grid, initial interface, theory
+    drive.ts                FollowerDrive: smooth tank motion that follows the phone
     webgl/shaders.ts        GLSL kernels
     webgl/kernels.ts        small WebGL2 helper (textures, running a shader)
     webgl/solver.ts         WebGLSim: one time step, multigrid, statistics, drawing

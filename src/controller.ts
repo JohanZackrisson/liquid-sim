@@ -3,7 +3,8 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { WebGLSim, WebGPUSim, interfacialOmega, timeStepLimits, type Solver, type SimParams, type ViewMode, type Look } from './sim';
+import { deviceTarget, initDeviceTilt, tilt } from './deviceTilt';
+import { FollowerDrive, WebGLSim, WebGPUSim, interfacialOmega, timeStepLimits, type Solver, type SimParams, type ViewMode, type Look } from './sim';
 
 export type Motion = 'sway' | 'roll';
 export type PresetName = 'mix' | 'violent' | 'sway' | 'gentle' | 'tilt';
@@ -55,6 +56,9 @@ let getCanvas: () => HTMLCanvasElement;
 
 // ---------- parameters ----------
 
+/** Tank motion from the device's motion sensors, used instead of the sway and roll when on. */
+const deviceDrive = new FollowerDrive();
+
 /**
  * Period of the lowest internal wave from linear theory, lengthened by 1.2% for the viscous
  * boundary layers (measured in this solver).
@@ -71,8 +75,9 @@ function liveParams(): Partial<SimParams> {
   return {
     rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, period: settings.period,
     cfl: settings.cfl, capf: settings.capf,
-    swayAmp: settings.motion === 'sway' ? settings.amp.sway : 0,
-    rollAmp: settings.motion === 'roll' ? settings.amp.roll : 0,
+    swayAmp: tilt.active ? 0 : settings.motion === 'sway' ? settings.amp.sway : 0,
+    rollAmp: tilt.active ? 0 : settings.motion === 'roll' ? settings.amp.roll : 0,
+    drive: tilt.active ? deviceDrive : null,
   };
 }
 /** All parameters; tank size, resolution and the initial state need a reset. */
@@ -110,6 +115,11 @@ export function applyPreset(name: PresetName): void {
   settings.period = tunedPeriod();   // after the reset, so it uses the simulated tank height
 }
 
+// device control: start from rest at the device's present tilt
+watch(() => tilt.active, on => {
+  if (on && sim) { const d = deviceTarget(); deviceDrive.hold(sim.time, d.th); }
+  applyLive();
+});
 watch(() => [settings.motion, settings.amp.sway, settings.amp.roll, settings.period, settings.mu2, settings.rho2, settings.sigma, settings.cfl, settings.capf], applyLive);
 watch(() => [settings.L, settings.H, settings.nx], (now, before) => {
   if (now.every((v, i) => v === before[i])) return;
@@ -157,8 +167,9 @@ function advanceWebGL(s: Solver, target: number, frameMs: number): number {
 }
 
 function fitCanvas(): void {
-  const r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+  // the layout size, not getBoundingClientRect(): the stage may be rotated by CSS on phones
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
 
@@ -203,6 +214,7 @@ function frame(now: number): void {
   try {
     const frameMs = now - loop.last;
     loop.last = now;
+    if (sim && tilt.active) { const d = deviceTarget(); deviceDrive.setTarget(sim.time, d.th, d.accel); }
     if (sim && settings.running && !hud.profiling) {
       const target = Math.min(0.05, frameMs / 1000) * settings.speed;   // at most 50 ms of real time per frame
       const t0 = sim.time;
@@ -285,6 +297,7 @@ async function startWebGL(): Promise<Solver | null> {
 export async function start(canvasElement: () => HTMLCanvasElement): Promise<void> {
   getCanvas = canvasElement;
   canvas = getCanvas();
+  initDeviceTilt();
   fitCanvas();
   if (navigator.gpu && !usingWebGLOnly()) {
     try { sim = await WebGPUSim.create(allParams(), canvas); }

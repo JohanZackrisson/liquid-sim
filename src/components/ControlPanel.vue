@@ -6,6 +6,7 @@ import {
   tuneToResonance, usingWebGLOnly, type Motion, type PresetName,
 } from '../controller';
 import type { Look, ViewMode } from '../sim';
+import { setLevel, setTiltActive, tilt } from '../deviceTilt';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
 
@@ -41,6 +42,14 @@ const resonance = computed(() => {
   return { T, ratio: settings.period / T };
 });
 
+const shakeOptions = [{ value: false, label: 'Tilt only' }, { value: true, label: 'Tilt and shake' }];
+// Android browsers can lock the orientation in full screen; Safari cannot lock it at all
+const canLock = typeof (screen.orientation as { lock?: unknown } | undefined)?.lock === 'function'
+  && !/iPhone|iPad|Macintosh/.test(navigator.userAgent);
+const lockHint = canLock
+  ? 'Full screen locks the screen in landscape, so it will not turn while you tilt.'
+  : 'This browser cannot lock the screen orientation: turn on the phone\'s rotation lock. In full screen, a portrait-locked phone shows the tank sideways.';
+
 const copied = ref(false);
 function copyProfile() {
   navigator.clipboard.writeText(hud.profile).then(() => { copied.value = true; }, () => {});
@@ -61,8 +70,25 @@ function copyProfile() {
       </select>
     </label>
 
-    <fieldset>
-      <legend>Forcing</legend>
+    <fieldset v-if="tilt.available || tilt.message">
+      <legend>Phone tilt</legend>
+      <button :aria-pressed="tilt.active" @click="setTiltActive(!tilt.active)">
+        {{ tilt.active ? 'Stop following the phone' : 'Tilt the tank with this phone' }}
+      </button>
+      <template v-if="tilt.active">
+        <SegmentedControl v-model="tilt.shake" :options="shakeOptions" label="Motion" />
+        <p class="note">
+          The tank is inside your phone: tilt it and the liquids stay level with the real world{{ tilt.shake ? ', shake it and they slosh' : '' }}.
+          Tilt now <b>{{ tilt.angle }}°</b>.
+        </p>
+        <button @click="setLevel">Set level (take the present tilt as 0°)</button>
+        <p class="note">{{ lockHint }}</p>
+      </template>
+      <p v-if="tilt.message" class="note">{{ tilt.message }}</p>
+    </fieldset>
+
+    <fieldset :disabled="tilt.active">
+      <legend>Forcing{{ tilt.active ? ' (off while the phone steers)' : '' }}</legend>
       <SegmentedControl v-model="settings.motion" :options="motions" label="Motion type" />
       <RangeControl v-model="amplitude" label="Amplitude" v-bind="ampRange" />
       <RangeControl v-model="settings.period" label="Period" :min="1.5" :max="20" :step="0.1" :format="v => v.toFixed(1) + ' s'" />

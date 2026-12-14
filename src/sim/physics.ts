@@ -24,6 +24,21 @@ export interface SimParams {
   freezeF?: boolean;
   /** debugging: switch off momentum advection */
   noAdvection?: boolean;
+  /**
+   * When set, the tank's motion comes from outside (e.g. a phone's accelerometer) instead of the
+   * sinusoidal sway and roll: the drive gives the body forces at any time, and the tank is drawn
+   * still (it moves with the screen).
+   */
+  drive?: Drive | null;
+}
+
+/**
+ * An external source of tank motion. forcing(t) must be defined for any t at or after the last
+ * time the owner updated it (the solvers ask for the start and end of each step).
+ */
+export interface Drive {
+  /** G: specific body force in the tank frame (m/s²); thd, thdd: tank rotation rate and acceleration */
+  forcing(t: number): { G: [number, number]; thd: number; thdd: number };
 }
 
 export const DEFAULTS: SimParams = {
@@ -140,6 +155,7 @@ export function advanceBy(sim: { maxStableDt(): number; step(dt: number): void }
 export interface TankMotion { X: number; Xdd: number; th: number; thd: number; thdd: number }
 
 export function tankMotion(p: SimParams, t: number): TankMotion {
+  if (p.drive) return { X: 0, Xdd: 0, th: 0, thd: 0, thdd: 0 };   // drawn still; see bodyForcing
   const w = 2 * Math.PI / p.period;
   let env = 1, envd = 0, envdd = 0;
   if (p.ramp > 0 && t < p.ramp) {
@@ -169,6 +185,10 @@ export function tankMotion(p: SimParams, t: number): TankMotion {
 export interface BodyForcing { G: [number, number]; thd: number; thdd: number; pivot: [number, number] }
 
 export function bodyForcing(p: SimParams, Hs: number, t: number): BodyForcing {
+  if (p.drive) {
+    const d = p.drive.forcing(t);
+    return { G: d.G, thd: d.thd, thdd: d.thdd, pivot: [p.L / 2, p.pivotY * Hs] };
+  }
   const m = tankMotion(p, t);
   const gx = -m.Xdd, gy = -p.g, c = Math.cos(m.th), s = Math.sin(m.th);
   return {
