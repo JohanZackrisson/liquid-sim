@@ -15,18 +15,26 @@ canvas{display:block;width:100%;aspect-ratio:3/1}
 #hud{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 14px;border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
 #hud b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
 /* full screen: the Fullscreen API where available ... */
-#fs{position:absolute;top:10px;right:10px;min-height:36px;padding:4px 12px;font-size:14px;background:#0d1a26cc;opacity:.85}
-#fs:hover{opacity:1}
+#stagebtns{position:absolute;top:10px;right:10px;display:flex;gap:8px}
+#stagebtns button{min-height:36px;padding:4px 12px;font-size:14px;background:#0d1a26cc;opacity:.85}
+#stagebtns button:hover{opacity:1}
+#stagebtns button[aria-pressed=true]{color:var(--oil);border-color:var(--oil)}
+#stage .hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:80%;padding:8px 14px;border-radius:8px;background:#0d1a26dd;font-size:14px;text-align:center;pointer-events:none}
 #stage:fullscreen{border:0;border-radius:0;background:#04090f;display:flex}
 #stage:fullscreen canvas{width:100vw;height:100vh;aspect-ratio:auto}
 #stage:fullscreen #hud{display:none}
-#stage:fullscreen #fs{opacity:0;transition:opacity .3s}
-#stage:fullscreen:hover #fs{opacity:.7}
+#stage:fullscreen #stagebtns button{opacity:0;transition:opacity .3s}
+#stage:fullscreen:hover #stagebtns button,#stage:fullscreen #stagebtns button[aria-pressed=true]{opacity:.7}
+@media(pointer:coarse){#stage:fullscreen #stagebtns button{opacity:.6}}
 /* ... or, where it is missing (iPhone Safari) or blocked, fill the browser window */
 #stage.pfs{position:fixed;inset:0;z-index:1000;margin:0;border:0;border-radius:0;background:#04090f;display:flex;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 #stage.pfs canvas{width:100%;height:100%;aspect-ratio:auto}
 #stage.pfs #hud{display:none}
-#stage.pfs #fs{top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right));opacity:.6}
+#stage.pfs #stagebtns{top:calc(10px + env(safe-area-inset-top));right:calc(10px + env(safe-area-inset-right))}
+#stage.pfs #stagebtns button{opacity:.6}
+/* a portrait phone in window-filling full screen: turn the stage sideways (clockwise) */
+#stage.pfs.rot{inset:auto;top:0;left:100vw;width:100vh;height:100vw;width:100dvh;height:100dvw;left:100dvw;transform-origin:0 0;transform:rotate(90deg);padding:0}
+#stage.pfs.rot #stagebtns{top:10px;right:calc(10px + env(safe-area-inset-bottom))}
 body.pfs-on{overflow:hidden}
 #stage .error{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;background:#04090fee}
 aside{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:14px}
