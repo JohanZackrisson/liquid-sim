@@ -78,10 +78,15 @@ function copyProfile() {
       <template v-if="tilt.active">
         <SegmentedControl v-model="tilt.shake" :options="shakeOptions" label="Motion" />
         <p class="note">
-          The tank is inside your phone: tilt it and the liquids stay level with the real world{{ tilt.shake ? ', shake it and they slosh' : '' }}.
-          Tilt now <b>{{ tilt.angle }}°</b>.
+          The tank is inside your phone. It starts level however you hold the phone; tilt it and
+          the liquids run downhill{{ tilt.shake ? ', shake it and they slosh' : '' }}.
+          Tilt now <b>{{ tilt.angle }}°</b>. Big tilts make fast flow, which slows the simulation down: lower the tilt scale to keep it brisk.
         </p>
-        <button @click="setLevel">Set level (take the present tilt as 0°)</button>
+        <RangeControl v-model="tilt.gain" label="Tilt scale" :min="0.1" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
+        <div class="row">
+          <button @click="setLevel()">Level here</button>
+          <button @click="setLevel(true)">Real-world level</button>
+        </div>
         <p class="note">{{ lockHint }}</p>
       </template>
       <p v-if="tilt.message" class="note">{{ tilt.message }}</p>

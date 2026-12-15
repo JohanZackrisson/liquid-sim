@@ -56,8 +56,11 @@ let getCanvas: () => HTMLCanvasElement;
 
 // ---------- parameters ----------
 
-/** Tank motion from the device's motion sensors, used instead of the sway and roll when on. */
-const deviceDrive = new FollowerDrive();
+/**
+ * Tank motion from the device's motion sensors, used instead of the sway and roll when on: a slow
+ * follower without the rotation's inertial forces (see drive.ts for why).
+ */
+const deviceDrive = new FollowerDrive(4, 20, false);
 
 /**
  * Period of the lowest internal wave from linear theory, lengthened by 1.2% for the viscous
@@ -221,6 +224,13 @@ function frame(now: number): void {
       const n = sim instanceof WebGPUSim ? advanceWebGPU(sim, target) : advanceWebGL(sim, target, frameMs);
       loop.stepsAvg = 0.9 * loop.stepsAvg + 0.1 * n;
       loop.speedAvg = 0.9 * loop.speedAvg + 0.1 * (sim.time - t0) / Math.max(frameMs / 1000, 1e-3);
+    }
+    // a blown-up flow (NaN or infinite speeds) would stop the clock for good: start again
+    if (sim && (!Number.isFinite(sim.time) || !Number.isFinite(sim.stats.umax))) {
+      console.warn('The simulation became unstable; restarting.');
+      hud.error = '';
+      restart();
+      if (tilt.active) { const d = deviceTarget(); deviceDrive.hold(sim.time, d.th); }
     }
     if (sim) { draw(sim); publishStats(sim, now); }
   } catch (e) { console.error(e); }

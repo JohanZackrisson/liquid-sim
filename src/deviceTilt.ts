@@ -32,6 +32,8 @@ export const tilt = reactive({
   active: false,
   /** include the device's shaking, not only its tilt */
   shake: true,
+  /** the tank turns by this fraction of the device's tilt (big tilts make fast, costly flow) */
+  gain: 1,
   /** latest error or hint for the user */
   message: '',
   /** current device tilt relative to the level set by the user (degrees), for display */
@@ -73,11 +75,16 @@ function toTank(x: number, y: number): [number, number] {
   return [x * c - y * s, x * s + y * c];
 }
 
+let lastOrientation = 0;               // time of the last orientation event (ms)
+/** take the first reading after switching on as level, so the tank does not lurch */
+let levelPending = false;
+
 function onOrientation(e: DeviceOrientationEvent): void {
   if (e.beta == null || e.gamma == null) return;
   const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
   // the "up" direction in device coordinates for the Z-X'-Y'' angles of the specification
   upFromAngles = [-Math.cos(b) * Math.sin(g), Math.sin(b), Math.cos(b) * Math.cos(g)];
+  lastOrientation = performance.now();
 }
 
 function onMotion(e: DeviceMotionEvent): void {
@@ -86,18 +93,21 @@ function onMotion(e: DeviceMotionEvent): void {
   if (!tilt.available) tilt.available = true;
   if (!tilt.active) return;
   raw[0] = a.x; raw[1] = a.y; raw[2] = a.z;
+  const now = performance.now();
+  const angles = upFromAngles && now - lastOrientation < 500 ? upFromAngles : null;
 
   // check the sign against the orientation angles while the device is fairly still
-  if (upFromAngles && Math.abs(signVotes) < 30) {
+  if (angles && Math.abs(signVotes) < 30) {
     const mag = Math.hypot(a.x, a.y, a.z);
     if (Math.abs(mag - G0) < 2) {
-      const d = (a.x * upFromAngles[0] + a.y * upFromAngles[1] + a.z * upFromAngles[2]) / mag;
+      const d = (a.x * angles[0] + a.y * angles[1] + a.z * angles[2]) / mag;
       if (Math.abs(d) > 0.7) signVotes += d > 0 ? 1 : -1;
-      sign = signVotes < 0 ? -1 : 1;
+      const s = signVotes < 0 ? -1 : 1;
+      if (s !== sign) { sign = s; lpReady = false; }   // the average so far had the wrong sign
     }
   }
 
-  const now = performance.now(), dt = last ? Math.min(0.2, (now - last) / 1000) : 0;
+  const dt = last ? Math.min(0.2, (now - last) / 1000) : 0;
   last = now;
   const f = Math.max(0, Math.min(1, dt / GRAVITY_TAU));
   for (let i = 0; i < 3; i++) {
@@ -105,10 +115,15 @@ function onMotion(e: DeviceMotionEvent): void {
     lp[i] = lpReady ? lp[i] + f * (v - lp[i]) : v;
   }
   lpReady = true;
-  const [ux, uy] = toTank(lp[0], lp[1]);
+  // Which way is up: from the orientation angles where they arrive (they need no sign check and
+  // are not disturbed by shaking), otherwise from the averaged accelerometer reading.
+  const [ux, uy] = angles ? toTank(G0 * angles[0], G0 * angles[1]) : toTank(lp[0], lp[1]);
   tilt.flat = Math.hypot(ux, uy) < MIN_INPLANE;
   // the tank, at angle th counter-clockwise, sees "up" at (sin th, cos th)
-  if (!tilt.flat) th = Math.atan2(ux, uy);
+  if (!tilt.flat) {
+    th = Math.atan2(ux, uy);
+    if (levelPending) { tilt.offset = th; levelPending = false; }
+  }
   tilt.angle = Math.round(wrap(th - tilt.offset) * 180 / Math.PI);
 }
 
@@ -118,16 +133,20 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 export function deviceTarget(): { th: number; accel: [number, number] } {
   let accel: [number, number] = [0, 0];
   if (tilt.shake && lpReady) {
-    // shaking: minus the quick part of the measured force, limited to ±2 g
+    // shaking: minus the quick part of the measured force, limited to 1 g (stronger shakes make
+    // the flow so fast that the time step, and with it the simulation, crawls)
     const [dx, dy] = toTank(sign * raw[0] - lp[0], sign * raw[1] - lp[1]);
-    const m = Math.hypot(dx, dy), lim = 2 * G0, k = m > lim ? lim / m : 1;
+    const m = Math.hypot(dx, dy), lim = G0, k = m > lim ? lim / m : 1;
     accel = [-dx * k, -dy * k];
   }
-  return { th: wrap(th - tilt.offset), accel };
+  return { th: levelPending ? 0 : tilt.gain * wrap(th - tilt.offset), accel };
 }
 
-/** Take the device's present tilt as level. */
-export function setLevel(): void { tilt.offset = th; tilt.angle = 0; }
+/** Take the device's present tilt as level, or (`real`) level with the real world. */
+export function setLevel(real = false): void {
+  tilt.offset = real ? 0 : th;
+  tilt.angle = Math.round(wrap(th - tilt.offset) * 180 / Math.PI);
+}
 
 /** Turn device control on (call from a tap: iOS asks for permission) or off. */
 export async function setTiltActive(on: boolean): Promise<void> {
@@ -148,7 +167,7 @@ export async function setTiltActive(on: boolean): Promise<void> {
       return;
     }
   }
-  lpReady = false; last = 0;
+  lpReady = false; last = 0; levelPending = true;
   tilt.active = true;
   // no events within a second: probably a desktop browser without sensors, or an insecure page
   setTimeout(() => {
