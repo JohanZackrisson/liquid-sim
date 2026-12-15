@@ -29,7 +29,9 @@ them run downhill. The tank starts level however the phone is held ("Real-world 
 liquids stay level with the real world instead). The phone's tilt turns gravity smoothly (over
 about a second) and leaves out the inertial forces of the rotation itself: turned at the speed of a
 hand, a 1 m tank would get several g at its ends, and the resulting flow shortened the time step
-until the simulation all but stopped. Shaking is limited to 1 g. iPhone and iPad ask for motion
+until the simulation all but stopped. Even without them, a 1 m tank tilted 15° or more overturns
+at close to 1 m/s, which needs time steps far too short for real time, so by default the tank
+turns by a quarter of the phone's tilt ("Tilt scale" in the panel). Shaking is limited to 1 g. iPhone and iPad ask for motion
 access the first time. Motion sensors only work on an `https://` page.
 
 Full screen on a phone shows the tank sideways. Android browsers lock the screen in landscape

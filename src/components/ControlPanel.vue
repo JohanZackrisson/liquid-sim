@@ -80,7 +80,7 @@ function copyProfile() {
         <p class="note">
           The tank is inside your phone. It starts level however you hold the phone; tilt it and
           the liquids run downhill{{ tilt.shake ? ', shake it and they slosh' : '' }}.
-          Tilt now <b>{{ tilt.angle }}°</b>. Big tilts make fast flow, which slows the simulation down: lower the tilt scale to keep it brisk.
+          Tilt now <b>{{ tilt.angle }}°</b>. The tank turns by the tilt scale times the phone's tilt: at 100% a big tilt makes fast flow that slows the simulation to a crawl.
         </p>
         <RangeControl v-model="tilt.gain" label="Tilt scale" :min="0.1" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
         <div class="row">

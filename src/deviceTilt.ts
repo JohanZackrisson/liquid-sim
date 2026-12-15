@@ -32,8 +32,11 @@ export const tilt = reactive({
   active: false,
   /** include the device's shaking, not only its tilt */
   shake: true,
-  /** the tank turns by this fraction of the device's tilt (big tilts make fast, costly flow) */
-  gain: 1,
+  /**
+   * the tank turns by this fraction of the device's tilt: a 1 m tank tilted 15° or more overturns
+   * at nearly 1 m/s, which needs time steps too short for real time
+   */
+  gain: 0.25,
   /** latest error or hint for the user */
   message: '',
   /** current device tilt relative to the level set by the user (degrees), for display */
