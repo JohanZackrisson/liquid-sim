@@ -25,8 +25,14 @@ disk or sent to someone. Add `#webgl` to the address to force the WebGL2 engine.
 Devices with motion sensors get a **Phone tilt** button: the tank then behaves as if it were inside
 the device. It is drawn still on the screen while the measured gravity direction (and, with
 "Tilt and shake", the device's own acceleration) drives the liquids, so tilting the phone makes
-them run downhill and stay level with the real world. iPhone and iPad ask for motion access the
-first time. Motion sensors only work on an `https://` page.
+them run downhill and stay level with the real world: the liquids feel Earth's gravity (9.81 m/s²)
+from the direction the device measures, turned 1:1 with the device. Switching on starts the
+simulation again with the interface level with the real world. The turn is smoothed over about a
+second and leaves out the inertial forces of the rotation itself: turned at the speed of a hand, a
+1 m tank would get several g at its ends, and the resulting flow shortened the time step until the
+simulation all but stopped. Big tilts still make fast flow (a 1 m tank tilted 15° or more
+overturns at close to 1 m/s), which slows the simulation down. Shaking is limited to 1 g. iPhone and iPad ask for motion
+access the first time. Motion sensors only work on an `https://` page.
 
 Full screen on a phone shows the tank sideways. Android browsers lock the screen in landscape
 there (the Screen Orientation API only allows a lock in full screen). Safari on iPhone and iPad

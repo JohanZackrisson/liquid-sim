@@ -6,6 +6,14 @@
 // second-order system and the extra acceleration (shaking) follows its target with a first-order
 // lag. Between updates the target is constant, and both responses are known in closed form, so
 // forcing(t) is smooth and exact at any t.
+//
+// The phone turns far faster than a 1 m tank ever would: a flick of the wrist through 30° in a
+// fifth of a second gives the ends of a 1 m tank several g of angular acceleration. Worse, the
+// follower runs in simulated time, and the violent flow shortens the time step, so the simulation
+// falls behind real time and every hand movement reaches it faster still, until it all but stops.
+// So for the phone the follower is slow (omega 4/s, about 1.2 s to settle) and the rotation's own
+// inertial terms (Euler, centrifugal, Coriolis) can be left out (`inertia: false`): the liquids
+// then feel gravity turning, as in a tank turned slowly.
 
 import type { Drive } from './physics';
 
@@ -19,9 +27,10 @@ export class FollowerDrive implements Drive {
   /**
    * @param omega natural frequency of the angle's response (rad/s): about 4.7/omega seconds to settle
    * @param k rate of the shaking's first-order response (1/s)
+   * @param inertia include the rotation's inertial forces (report the rotation rate and acceleration)
    * @param g gravity (m/s²)
    */
-  constructor(public omega = 12, public k = 40, public g = 9.81) {}
+  constructor(public omega = 12, public k = 40, public inertia = true, public g = 9.81) {}
 
   private angle(t: number): { th: number; thd: number; thdd: number } {
     const w = this.omega, tau = Math.max(0, t - this.t0), e0 = this.th0 - this.thT;
@@ -63,6 +72,6 @@ export class FollowerDrive implements Drive {
   forcing(t: number): { G: [number, number]; thd: number; thdd: number } {
     // gravity seen from a tank rotated counter-clockwise by th, plus the extra force
     const a = this.angle(t), x = this.extra(t), s = Math.sin(a.th), c = Math.cos(a.th);
-    return { G: [-this.g * s + x[0], -this.g * c + x[1]], thd: a.thd, thdd: a.thdd };
+    return { G: [-this.g * s + x[0], -this.g * c + x[1]], thd: this.inertia ? a.thd : 0, thdd: this.inertia ? a.thdd : 0 };
   }
 }

@@ -53,6 +53,17 @@ describe('FollowerDrive', () => {
     expect(d.forcing(1).G[1]).toBeCloseTo(-10.81, 6);
   });
 
+  it('leaves out the rotation terms when asked, keeping gravity turning', () => {
+    const d = new FollowerDrive(4, 20, false);
+    d.setTarget(0, 0.5);
+    const f = d.forcing(0.3);
+    expect(f.thd).toBe(0);
+    expect(f.thdd).toBe(0);
+    const th = d.angleAt(0.3);
+    expect(th).toBeGreaterThan(0);
+    expect(f.G[0]).toBeCloseTo(-9.81 * Math.sin(th), 12);
+  });
+
   it('survives a restart of the simulation clock', () => {
     const d = new FollowerDrive();
     d.setTarget(5, 0.2);
