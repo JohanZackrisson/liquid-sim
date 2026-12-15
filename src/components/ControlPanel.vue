@@ -6,7 +6,7 @@ import {
   tuneToResonance, usingWebGLOnly, type Motion, type PresetName,
 } from '../controller';
 import type { Look, ViewMode } from '../sim';
-import { setLevel, setTiltActive, tilt } from '../deviceTilt';
+import { setTiltActive, tilt } from '../deviceTilt';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
 
@@ -78,15 +78,11 @@ function copyProfile() {
       <template v-if="tilt.active">
         <SegmentedControl v-model="tilt.shake" :options="shakeOptions" label="Motion" />
         <p class="note">
-          The tank is inside your phone. It starts level however you hold the phone; tilt it and
-          the liquids run downhill{{ tilt.shake ? ', shake it and they slosh' : '' }}.
-          Tilt now <b>{{ tilt.angle }}°</b>. The tank turns by the tilt scale times the phone's tilt: at 100% a big tilt makes fast flow that slows the simulation to a crawl.
+          The tank is inside your phone and feels Earth's gravity: switching on starts it again with
+          the liquids level, and as you tilt the phone they stay level with the real world{{ tilt.shake ? ', shake it and they slosh' : '' }}.
+          Big tilts make fast flow, which slows the simulation down.
+          Tilt now <b>{{ tilt.angle }}°</b>.
         </p>
-        <RangeControl v-model="tilt.gain" label="Tilt scale" :min="0.1" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
-        <div class="row">
-          <button @click="setLevel()">Level here</button>
-          <button @click="setLevel(true)">Real-world level</button>
-        </div>
         <p class="note">{{ lockHint }}</p>
       </template>
       <p v-if="tilt.message" class="note">{{ tilt.message }}</p>

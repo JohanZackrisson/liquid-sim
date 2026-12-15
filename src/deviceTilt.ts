@@ -32,21 +32,16 @@ export const tilt = reactive({
   active: false,
   /** include the device's shaking, not only its tilt */
   shake: true,
-  /**
-   * the tank turns by this fraction of the device's tilt: a 1 m tank tilted 15° or more overturns
-   * at nearly 1 m/s, which needs time steps too short for real time
-   */
-  gain: 0.25,
+  /** a usable reading has arrived since switching on */
+  ready: false,
   /** latest error or hint for the user */
   message: '',
-  /** current device tilt relative to the level set by the user (degrees), for display */
+  /** current device tilt from the vertical (degrees, counter-clockwise), for display */
   angle: 0,
   /** extra rotation (degrees, clockwise) of the drawn stage relative to the screen, set by the full-screen code */
   viewRotation: 0,
   /** the in-plane part of gravity is too small to tell a direction (device lying flat) */
   flat: false,
-  /** zero point (rad), set by "Set level" */
-  offset: 0,
 });
 
 const MotionEvt = (typeof window !== 'undefined' ? window.DeviceMotionEvent : undefined) as WithPermission<typeof DeviceMotionEvent> | undefined;
@@ -64,7 +59,7 @@ const raw: [number, number, number] = [0, 0, 0];
 let sign = 1;                         // +1: readings follow the specification (point up at rest)
 let signVotes = 0;
 let upFromAngles: [number, number, number] | null = null;
-let th = 0;                           // tank angle relative to gravity (rad), before the offset
+let th = 0;                           // tank angle relative to gravity (rad)
 
 function screenAngle(): number {
   const so = screen.orientation?.angle;
@@ -79,8 +74,6 @@ function toTank(x: number, y: number): [number, number] {
 }
 
 let lastOrientation = 0;               // time of the last orientation event (ms)
-/** take the first reading after switching on as level, so the tank does not lurch */
-let levelPending = false;
 
 function onOrientation(e: DeviceOrientationEvent): void {
   if (e.beta == null || e.gamma == null) return;
@@ -125,12 +118,10 @@ function onMotion(e: DeviceMotionEvent): void {
   // the tank, at angle th counter-clockwise, sees "up" at (sin th, cos th)
   if (!tilt.flat) {
     th = Math.atan2(ux, uy);
-    if (levelPending) { tilt.offset = th; levelPending = false; }
+    tilt.ready = true;
   }
-  tilt.angle = Math.round(wrap(th - tilt.offset) * 180 / Math.PI);
+  tilt.angle = Math.round(th * 180 / Math.PI);
 }
-
-const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** Target tank angle (rad) and extra body force (m/s², tank frame) for the simulation now. */
 export function deviceTarget(): { th: number; accel: [number, number] } {
@@ -142,18 +133,12 @@ export function deviceTarget(): { th: number; accel: [number, number] } {
     const m = Math.hypot(dx, dy), lim = G0, k = m > lim ? lim / m : 1;
     accel = [-dx * k, -dy * k];
   }
-  return { th: levelPending ? 0 : tilt.gain * wrap(th - tilt.offset), accel };
-}
-
-/** Take the device's present tilt as level, or (`real`) level with the real world. */
-export function setLevel(real = false): void {
-  tilt.offset = real ? 0 : th;
-  tilt.angle = Math.round(wrap(th - tilt.offset) * 180 / Math.PI);
+  return { th, accel };
 }
 
 /** Turn device control on (call from a tap: iOS asks for permission) or off. */
 export async function setTiltActive(on: boolean): Promise<void> {
-  if (!on) { tilt.active = false; return; }
+  if (!on) { tilt.active = false; tilt.ready = false; return; }
   tilt.message = '';
   if (needsPermission) {
     try {
@@ -170,7 +155,7 @@ export async function setTiltActive(on: boolean): Promise<void> {
       return;
     }
   }
-  lpReady = false; last = 0; levelPending = true;
+  lpReady = false; last = 0; tilt.ready = false;
   tilt.active = true;
   // no events within a second: probably a desktop browser without sensors, or an insecure page
   setTimeout(() => {

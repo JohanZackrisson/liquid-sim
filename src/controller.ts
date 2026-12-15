@@ -57,10 +57,13 @@ let getCanvas: () => HTMLCanvasElement;
 // ---------- parameters ----------
 
 /**
- * Tank motion from the device's motion sensors, used instead of the sway and roll when on: a slow
- * follower without the rotation's inertial forces (see drive.ts for why).
+ * Tank motion from the device's motion sensors, used instead of the sway and roll when on. The
+ * tank turns 1:1 with the device, so the liquids feel Earth's gravity (9.81 m/s²) from the
+ * direction the device measures. The turn is smoothed over about a second and the rotation's own
+ * inertial forces are left out (see drive.ts for why).
  */
 const deviceDrive = new FollowerDrive(4, 20, false);
+
 
 /**
  * Period of the lowest internal wave from linear theory, lengthened by 1.2% for the viscous
@@ -118,11 +121,21 @@ export function applyPreset(name: PresetName): void {
   settings.period = tunedPeriod();   // after the reset, so it uses the simulated tank height
 }
 
-// device control: start from rest at the device's present tilt
+// Device control: once the first reading arrives, start again with the interface level with the
+// real world, so switching on does not overturn the liquids (initTilt is limited to ±60°).
+watch(() => tilt.ready, ready => {
+  if (!ready || !sim) return;
+  const th = deviceTarget().th;
+  settings.initTilt = Math.max(-60, Math.min(60, -th * 180 / Math.PI));
+  applyLive();
+  restart();
+  deviceDrive.hold(sim.time, th);
+});
 watch(() => tilt.active, on => {
-  if (on && sim) { const d = deviceTarget(); deviceDrive.hold(sim.time, d.th); }
+  if (!on) settings.initTilt = 0;
   applyLive();
 });
+
 watch(() => [settings.motion, settings.amp.sway, settings.amp.roll, settings.period, settings.mu2, settings.rho2, settings.sigma, settings.cfl, settings.capf], applyLive);
 watch(() => [settings.L, settings.H, settings.nx], (now, before) => {
   if (now.every((v, i) => v === before[i])) return;
